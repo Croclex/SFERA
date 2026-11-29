@@ -1,0 +1,299 @@
+#include "detector.h"
+
+#include <atomic>
+
+#include "audio_in.h"
+#include "config.h"
+#include "log.h"
+
+// Нужно задать до подключения библиотеки Edge Impulse
+#define EI_CLASSIFIER_SLICES_PER_MODEL_WINDOW DETECT_SLICES_PER_WINDOW
+#include "ei_model.h"  // генерируется scripts/ei_detect.py
+
+namespace {
+QueueHandle_t s_events = nullptr;
+std::atomic<bool> s_paused{false};
+std::atomic<bool> s_debug{false};
+
+void post(const char *label, float confidence, bool simulated) {
+  if (!s_events) return;
+  DetectionEvent ev{};
+  strlcpy(ev.label, label, sizeof(ev.label));
+  ev.confidence = confidence;
+  ev.simulated = simulated;
+  xQueueSend(s_events, &ev, 0);
+}
+}  // namespace
+
+#if SFERA_USE_EI
+
+namespace {
+int16_t s_slice[EI_CLASSIFIER_SLICE_SIZE];
+
+int getSliceData(size_t offset, size_t length, float *out) {
+  numpy::int16_to_float(&s_slice[offset], out, length);
+  return 0;
+}
+
+bool isIgnored(const char *label) {
+  static const char *const ignored[] = IGNORED_LABELS;
+  for (const char *l : ignored) {
+    if (strcmp(label, l) == 0) return true;
+  }
+  return false;
+}
+
+// --- Запись звука срабатываний (для сбора ложных срабатываний) ---------------
+struct Capture {
+  int16_t *pcm;  // окно модели, EI_CLASSIFIER_RAW_SAMPLE_COUNT сэмплов
+  char label[32];
+  float confidence;
+  uint32_t ms;
+  bool used;
+};
+Capture s_captures[TRIGGER_CAPTURE_SLOTS];
+size_t s_captureNext = 0;
+SemaphoreHandle_t s_captureMutex = nullptr;
+
+void captureWindow(uint32_t cursor, const char *label, float conf) {
+  Capture &c = s_captures[s_captureNext];
+  if (!c.pcm) c.pcm = static_cast<int16_t *>(ps_malloc(EI_CLASSIFIER_RAW_SAMPLE_COUNT * sizeof(int16_t)));
+  if (!c.pcm) return;
+  // Во время выгрузки не ждём: распознавание не должно отставать от микрофона
+  if (xSemaphoreTake(s_captureMutex, 0) != pdTRUE) return;
+  uint32_t from = cursor - EI_CLASSIFIER_RAW_SAMPLE_COUNT;  // окно, по которому сработала модель
+  AudioIn::read(from, c.pcm, EI_CLASSIFIER_RAW_SAMPLE_COUNT, 0);
+  strlcpy(c.label, label, sizeof(c.label));
+  c.confidence = conf;
+  c.ms = millis();
+  c.used = true;
+  s_captureNext = (s_captureNext + 1) % TRIGGER_CAPTURE_SLOTS;
+  xSemaphoreGive(s_captureMutex);
+}
+
+void detectorTask(void *) {
+  run_classifier_init();
+  uint32_t cursor = AudioIn::position();
+  uint32_t lastEventMs = 0;
+  char lastLabel[32] = "";
+  uint32_t labelLastMs[EI_CLASSIFIER_LABEL_COUNT] = {};
+  uint32_t captureLastMs[EI_CLASSIFIER_LABEL_COUNT] = {};
+  uint8_t streak[EI_CLASSIFIER_LABEL_COUNT] = {};  // сколько шагов подряд метка выше порога
+  bool wasPaused = false;
+
+  for (;;) {
+    AudioIn::read(cursor, s_slice, EI_CLASSIFIER_SLICE_SIZE);
+
+    if (s_paused) {
+      wasPaused = true;
+      continue;
+    }
+    if (wasPaused) {
+      // После паузы сбрасываем скользящее окно, чтобы не смешивать старый звук
+      run_classifier_init();
+      wasPaused = false;
+    }
+
+    signal_t signal;
+    signal.total_length = EI_CLASSIFIER_SLICE_SIZE;
+    signal.get_data = &getSliceData;
+    ei_impulse_result_t result = {};
+
+    const EI_IMPULSE_ERROR err = run_classifier_continuous(&signal, &result, false);
+    if (err != EI_IMPULSE_OK) {
+      Console::printf("[EI] ошибка классификатора: %d\n", (int)err);
+      continue;
+    }
+
+    size_t best = 0;
+    for (size_t i = 1; i < EI_CLASSIFIER_LABEL_COUNT; i++) {
+      if (result.classification[i].value > result.classification[best].value) best = i;
+    }
+    const char *label = result.classification[best].label;
+    const float conf = result.classification[best].value;
+    const uint32_t now = millis();
+
+    if (s_debug) {
+      // Отставание от микрофона: если растёт до размера буфера, инференс не успевает
+      const uint32_t lagMs = (AudioIn::position() - cursor) * 1000 / AUDIO_SAMPLE_RATE;
+      char line[160];
+      int len = snprintf(line, sizeof(line), "[DBG] dsp %3d мс, nn %3d мс, lag %4lu мс |", result.timing.dsp,
+                         result.timing.classification, (unsigned long)lagMs);
+      for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT && len < (int)sizeof(line) - 24; i++) {
+        len += snprintf(line + len, sizeof(line) - len, " %s %.2f", result.classification[i].label,
+                        result.classification[i].value);
+      }
+      Console::printf("%s\n", line);
+    }
+
+    // Каждый всплеск выше порога сохраняем для выгрузки (`trig`), даже если он
+    // не станет событием: в тихой сессии с фоном это готовые примеры unknown
+    if (conf >= DETECT_THRESHOLD && !isIgnored(label) &&
+        (captureLastMs[best] == 0 || now - captureLastMs[best] >= DETECT_SAME_COOLDOWN_MS)) {
+      captureLastMs[best] = now;
+      captureWindow(cursor, label, conf);
+    }
+
+    // Подтверждение: метка должна держаться выше порога несколько шагов подряд
+    // (WAKE_CONFIRM_STEPS). Работает, только если модель держит оценку на
+    // соседних шагах.
+    for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT; i++) {
+      if (i == best && conf >= DETECT_THRESHOLD) {
+        if (streak[i] < 255) streak[i]++;
+      } else {
+        streak[i] = 0;
+      }
+    }
+    const uint8_t need = strcmp(label, WAKE_LABEL) == 0 ? WAKE_CONFIRM_STEPS : 1;
+    if (conf >= DETECT_THRESHOLD && !isIgnored(label) && streak[best] == need - 1 && need > 1) {
+      Console::printf("[EI] '%s' %.2f — жду подтверждения на следующем шаге\n", label, conf);
+    }
+
+    if (conf >= DETECT_THRESHOLD && !isIgnored(label) && streak[best] >= need) {
+      // Пауза своя для каждой метки: хвост фразы в окне не должен срабатывать
+      // повторно, даже если между ними была другая метка (wake → команда → wake)
+      const bool sameReady = labelLastMs[best] == 0 || now - labelLastMs[best] >= DETECT_SAME_COOLDOWN_MS;
+      const bool anyReady = lastEventMs == 0 || now - lastEventMs >= DETECT_OTHER_COOLDOWN_MS;
+      if (sameReady && anyReady) {
+        lastEventMs = now;
+        labelLastMs[best] = now;
+        strlcpy(lastLabel, label, sizeof(lastLabel));
+        post(label, conf, false);
+      } else if (sameReady) {
+        Console::printf("[EI] '%s' %.2f отброшено: пауза после '%s'\n", label, conf, lastLabel);
+      }
+    }
+  }
+}
+}  // namespace
+
+void Detector::dropCaptures() {
+  xSemaphoreTake(s_captureMutex, portMAX_DELAY);
+  size_t n = 0;
+  for (Capture &c : s_captures) {
+    if (c.used) n++;
+    c.used = false;
+  }
+  xSemaphoreGive(s_captureMutex);
+  Console::printf("[TRG] удалено срабатываний: %u\n", (unsigned)n);
+}
+
+void Detector::dumpCaptures(bool clear) {
+  xSemaphoreTake(s_captureMutex, portMAX_DELAY);
+  Console::beginTransfer();
+  for (size_t k = 0; k < TRIGGER_CAPTURE_SLOTS; k++) {
+    // от старых к новым
+    Capture &c = s_captures[(s_captureNext + k) % TRIGGER_CAPTURE_SLOTS];
+    if (!c.used) continue;
+    const size_t bytes = EI_CLASSIFIER_RAW_SAMPLE_COUNT * sizeof(int16_t);
+    Serial.printf("#TRG %s %.2f %lu %u\n", c.label, c.confidence, (unsigned long)c.ms, (unsigned)bytes);
+    Serial.write(reinterpret_cast<const uint8_t *>(c.pcm), bytes);
+    Serial.print("\n");
+    if (clear) c.used = false;
+  }
+  Serial.print("#TRGEND\n");
+  Console::endTransfer();
+  xSemaphoreGive(s_captureMutex);
+}
+
+bool Detector::begin(QueueHandle_t events) {
+  s_events = events;
+  s_captureMutex = xSemaphoreCreateMutex();
+  Console::printf("[EI] модель: %s, окно %d мс, срез %d сэмплов, %d классов\n", EI_CLASSIFIER_PROJECT_NAME,
+              (int)(EI_CLASSIFIER_RAW_SAMPLE_COUNT * 1000 / EI_CLASSIFIER_FREQUENCY), (int)EI_CLASSIFIER_SLICE_SIZE,
+              (int)EI_CLASSIFIER_LABEL_COUNT);
+  if (EI_CLASSIFIER_FREQUENCY != AUDIO_SAMPLE_RATE) {
+    Console::printf("[EI] ВНИМАНИЕ: модель обучена на %d Гц, а микрофон даёт %d Гц\n", (int)EI_CLASSIFIER_FREQUENCY,
+                AUDIO_SAMPLE_RATE);
+  }
+  printLabels();
+  // Ядро 0 (рядом с микрофоном и динамиком, они почти всё время ждут I2S):
+  // шаг модели занимает ~280 мс без пауз, и на ядре 1 он задерживал loop(),
+  // а с ним реакцию на wake word
+  xTaskCreatePinnedToCore(detectorTask, "detector", 16384, nullptr, 5, nullptr, 0);
+  return true;
+}
+
+bool Detector::hasModel() { return true; }
+
+namespace {
+const int16_t *s_clip = nullptr;
+int getClipData(size_t offset, size_t length, float *out) {
+  numpy::int16_to_float(&s_clip[offset], out, length);
+  return 0;
+}
+}  // namespace
+
+void Detector::classifyClip(const int16_t *samples, size_t n) {
+  // Модель одна на две задачи: останавливаем потоковое распознавание
+  s_paused = true;
+  vTaskDelay(pdMS_TO_TICKS(700));
+
+  int16_t *buf = static_cast<int16_t *>(ps_calloc(EI_CLASSIFIER_RAW_SAMPLE_COUNT, sizeof(int16_t)));
+  if (!buf) {
+    Console::printf("#CLS ERR нет памяти\n");
+    s_paused = false;
+    return;
+  }
+  memcpy(buf, samples, min(n, (size_t)EI_CLASSIFIER_RAW_SAMPLE_COUNT) * sizeof(int16_t));
+  s_clip = buf;
+
+  signal_t signal;
+  signal.total_length = EI_CLASSIFIER_RAW_SAMPLE_COUNT;
+  signal.get_data = &getClipData;
+  ei_impulse_result_t result = {};
+  const EI_IMPULSE_ERROR err = run_classifier(&signal, &result, false);
+
+  if (err != EI_IMPULSE_OK) {
+    Console::printf("#CLS ERR %d\n", (int)err);
+  } else {
+    char line[160];
+    int len = snprintf(line, sizeof(line), "#CLS");
+    for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT && len < (int)sizeof(line) - 24; i++) {
+      len += snprintf(line + len, sizeof(line) - len, " %s=%.3f", result.classification[i].label,
+                      result.classification[i].value);
+    }
+    Console::printf("%s\n", line);
+  }
+
+  free(buf);
+  s_clip = nullptr;
+  s_paused = false;
+}
+
+void Detector::printLabels() {
+  Console::printf("[EI] классы:");
+  for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT; i++) {
+    Console::printf(" %s", ei_classifier_inferencing_categories[i]);
+  }
+  Console::printf("\n");
+}
+
+#else  // !SFERA_USE_EI
+
+bool Detector::begin(QueueHandle_t events) {
+  s_events = events;
+  Console::printf("[EI] модели нет: ТЕСТОВЫЙ РЕЖИМ. События подаются командами `wake` и `cmd <метка>`\n");
+  return true;
+}
+
+bool Detector::hasModel() { return false; }
+
+void Detector::printLabels() { Console::printf("[EI] модели нет\n"); }
+
+void Detector::classifyClip(const int16_t *, size_t) { Console::printf("#CLS ERR модели нет\n"); }
+
+void Detector::dumpCaptures(bool) { Console::printf("#TRGEND\n"); }
+
+void Detector::dropCaptures() {}
+
+#endif
+
+void Detector::setPaused(bool paused) { s_paused = paused; }
+
+bool Detector::toggleDebug() {
+  s_debug = !s_debug;
+  return s_debug;
+}
+
+void Detector::inject(const char *label) { post(label, 1.0f, true); }

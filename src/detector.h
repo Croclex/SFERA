@@ -1,0 +1,44 @@
+#pragma once
+
+#include <Arduino.h>
+
+// Событие распознавания: метка класса из модели Edge Impulse
+// (wake word или команда).
+struct DetectionEvent {
+  char label[32];
+  float confidence;
+  bool simulated;  // подано вручную через Serial
+};
+
+namespace Detector {
+// Запускает задачу распознавания (если модель есть) и запоминает очередь
+// событий.
+bool begin(QueueHandle_t events);
+
+// true, если прошивка собрана с моделью Edge Impulse
+bool hasModel();
+
+// Пауза распознавания (например, во время записи датасета)
+void setPaused(bool paused);
+
+// Прогнать готовый клип (16 кГц, int16) через модель целиком и напечатать
+// "#CLS метка=оценка ..." — проверка модели в обход микрофона (`cls`).
+void classifyClip(const int16_t *samples, size_t n);
+
+// Выгрузить в Serial звук последних срабатываний (окно модели, по которому
+// сработало): "#TRG метка оценка мс байт\n" + PCM + "\n", в конце "#TRGEND\n".
+// Читает tools/dump_triggers.py — так собираются ложные срабатывания.
+void dumpCaptures(bool clear);
+
+// Забыть сохранённые срабатывания без выгрузки (`trig drop`)
+void dropCaptures();
+
+// Вкл/выкл печать оценок всех классов на каждом шаге. Возвращает новое состояние.
+bool toggleDebug();
+
+// Подать событие вручную (тестовый режим / отладка без модели)
+void inject(const char *label);
+
+// Напечатать метки классов модели
+void printLabels();
+}  // namespace Detector
