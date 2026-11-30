@@ -195,3 +195,9 @@ def test_cancel_replies():
 def test_reminder_text(text, note):
     r = parse(text, NOW)
     assert r.intent == "reminder_set" and r.slots["text"] == note
+
+
+def test_json_ends_with_newline():
+    from sfera_server.app import JsonLine
+    body = JsonLine({"ok": True}).body
+    assert body.endswith(b"\n") and body.count(b"\n") == 1

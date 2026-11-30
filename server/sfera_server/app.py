@@ -8,7 +8,7 @@ import threading
 import time
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 from . import __version__, replies, rules
 from .config import CONFIG
@@ -17,7 +17,20 @@ from .rules import Parsed
 RATE = 16000
 MAX_UTTERANCE_S = 15
 
-app = FastAPI(title="SFERA server", version=__version__)
+class JsonLine(JSONResponse):
+    """JSON с переводом строки в конце: в терминале (curl) приглашение не
+    прилипает к ответу. Плате и клиентам JSON это не мешает."""
+
+    def render(self, content) -> bytes:
+        return super().render(content) + b"\n"
+
+
+app = FastAPI(title="SFERA server", version=__version__, default_response_class=JsonLine)
+
+
+@app.exception_handler(HTTPException)
+async def _http_error(_request: Request, exc: HTTPException) -> JsonLine:
+    return JsonLine({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
 
 _models: dict = {}
 _audio: dict[str, tuple[float, bytes]] = {}
