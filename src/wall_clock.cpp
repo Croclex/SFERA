@@ -66,6 +66,10 @@ void connect() {
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("sfera");
   WiFi.setAutoReconnect(true);
+  // Без энергосбережения радио: с ним (по умолчанию) каждый пакет ждёт
+  // пробуждения модема — задержка 0,5–0,8 с на запрос и загрузка ответа
+  // сервера 20–50 КБ/с. Колонка питается от сети, экономить незачем.
+  WiFi.setSleep(false);
   // Прервать незаконченную попытку: иначе begin() падает с ошибкой
   // «sta is connecting, cannot set config»
   WiFi.disconnect(false, false);

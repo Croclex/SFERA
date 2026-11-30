@@ -203,7 +203,15 @@ bool download(const char *path, Result &r) {
   return true;
 }
 
-bool parse(const String &body, Result &r) {
+// Замеры одного запроса для лога: где уходит время ответа
+struct Timing {
+  uint32_t upBytes = 0, downBytes = 0;
+  uint32_t postMs = 0;      // отправка + обработка на сервере + JSON ответа
+  uint32_t downloadMs = 0;  // загрузка голоса ответа
+  int stt = -1, rules = -1, llm = -1, reply = -1, tts = -1;  // timing_ms сервера
+};
+
+bool parse(const String &body, Result &r, Timing &tm) {
   JsonDocument doc;
   if (deserializeJson(doc, body)) {
     fail(r, "сервер прислал не JSON");
@@ -221,9 +229,38 @@ bool parse(const String &body, Result &r) {
   r.seconds = s["seconds"] | 0;
   r.level = s["level"] | 0;
   strlcpy(r.note, s["text"] | "", sizeof(r.note));
+  JsonObject t = doc["timing_ms"];
+  tm.stt = t["stt"] | -1;
+  tm.rules = t["rules"] | -1;
+  tm.llm = t["llm"] | -1;
+  tm.reply = t["reply"] | -1;
+  tm.tts = t["tts"] | -1;
   const char *audio = doc["audio"] | "";
-  if (*audio && !download(audio, r)) return false;
+  if (!*audio) return true;
+  const uint32_t t0 = millis();
+  if (!download(audio, r)) return false;
+  tm.downloadMs = millis() - t0;
+  tm.downBytes = r.samples * 2;
   return true;
+}
+
+// «ответ 1840 мс после фразы: отправка 52 КБ + сервер 1210 мс (распознавание 740,
+// LLM —, голос 95, прочее 12) + сеть ~180 мс, загрузка голоса 77 КБ 410 мс»
+void printTiming(const Timing &tm) {
+  int server = 0;
+  for (int v : {tm.stt, tm.rules, tm.llm, tm.reply, tm.tts}) server += v > 0 ? v : 0;
+  const int net = max(0, (int)tm.postMs - server);
+  auto part = [](int v) { return v < 0 ? String("—") : String(v); };
+  Console::printf("[SRV] ответ через %lu мс после фразы:\n", (unsigned long)(tm.postMs + tm.downloadMs));
+  Console::printf("[SRV]   запрос %lu мс: отправка %lu КБ и сеть ~%d мс, сервер %d мс "
+                  "(распознавание %s, правила %s, LLM %s, текст %s, голос %s)\n",
+                  (unsigned long)tm.postMs, (unsigned long)(tm.upBytes + 1023) / 1024, net, server,
+                  part(tm.stt).c_str(), part(tm.rules).c_str(), part(tm.llm).c_str(), part(tm.reply).c_str(),
+                  part(tm.tts).c_str());
+  if (tm.downBytes) {
+    Console::printf("[SRV]   загрузка голоса %lu КБ: %lu мс (%.0f КБ/с)\n", (unsigned long)(tm.downBytes + 1023) / 1024,
+                    (unsigned long)tm.downloadMs, tm.downloadMs ? tm.downBytes / 1.024f / tm.downloadMs : 0.0f);
+  }
 }
 
 void process(const Request &q) {
@@ -232,13 +269,16 @@ void process(const Request &q) {
   r.kind = (q.type == Type::Listen || q.type == Type::Text) ? Kind::Phrase : Kind::Reply;
   String resp;
   bool ok = false;
-  const uint32_t t0 = millis();
+  Timing tm;
+  uint32_t t0 = millis();
 
   switch (q.type) {
     case Type::Listen: {
       int16_t *buf = nullptr;
       size_t from = 0, n = 0;
       if (capture(q.gen, r, buf, from, n)) {
+        t0 = millis();  // время ответа считаем от конца фразы, а не от начала записи
+        tm.upBytes = n * sizeof(int16_t);
         ok = post("/v1/utterance", "application/octet-stream", reinterpret_cast<uint8_t *>(buf + from),
                   n * sizeof(int16_t), resp, r);
       }
@@ -249,18 +289,21 @@ void process(const Request &q) {
     case Type::Intent:
     case Type::Say: {
       const char *path = q.type == Type::Text ? "/v1/text" : q.type == Type::Intent ? "/v1/intent" : "/v1/say";
+      tm.upBytes = strlen(q.body);
       ok = post(path, "application/json", reinterpret_cast<const uint8_t *>(q.body), strlen(q.body), resp, r);
       break;
     }
   }
-  if (ok) ok = parse(resp, r);
+  tm.postMs = millis() - t0;
+  if (ok) ok = parse(resp, r, tm);
   if (stale(q.gen)) {  // отменили, пока шёл запрос
     free(r.pcm);
     return;
   }
   r.ok = ok;
   if (ok) {
-    Console::printf("[SRV] %lu мс: «%s» → %s «%s»\n", (unsigned long)(millis() - t0), r.text, r.intent, r.reply);
+    Console::printf("[SRV] «%s» → %s «%s»\n", r.text, r.intent, r.reply);
+    printTiming(tm);
   }
   if (xQueueSend(s_results, &r, pdMS_TO_TICKS(1000)) != pdTRUE) free(r.pcm);
 }
