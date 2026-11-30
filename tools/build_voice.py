@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Банк голосовых фрагментов колонки для flash (этап 4).
 
-Синтезирует голосом Silero:
+Синтезирует голосом Silero v5_6_ru:
   - готовые фразы из раздела voice в commands.yaml;
   - часы «N час/часа/часов» (h00…h23) и минуты «N минута/минуты/минут»
     (m01…m59, m00 = «ровно»);
@@ -29,7 +29,11 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sfera_cfg import RATE, ROOT, active_rms, load_commands, speech_bounds  # noqa: E402
-from synth_tts import CACHE, SILERO_URL, download, to_16k  # noqa: E402
+from synth_tts import CACHE, download, to_16k  # noqa: E402
+
+# Голос колонки — та же модель, что у сервера (server/sfera_server/tts.py).
+# Датасет (synth_tts.py) остаётся на v4_ru: в ней есть случайные голоса.
+VOICE_URL = "https://models.silero.ai/models/tts/ru/v5_6_ru.pt"
 
 UNITS = ["ноль", "одна", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять",
          "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать", "шестнадцать",
@@ -109,7 +113,7 @@ def main() -> None:
 
     import torch
     model = torch.package.PackageImporter(
-        download(SILERO_URL, os.path.join(CACHE, "silero_v4_ru.pt"))).load_pickle("tts_models", "model")
+        download(VOICE_URL, os.path.join(CACHE, "silero_v5_6_ru.pt"))).load_pickle("tts_models", "model")
 
     os.makedirs(args.out, exist_ok=True)
     for old in glob.glob(os.path.join(args.out, "*.pcm")):

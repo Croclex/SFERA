@@ -13,7 +13,8 @@ from scipy.signal import resample_poly
 
 from .numbers import digits_to_words
 
-SILERO_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
+# v5_6_ru: омографы, интонация вопроса, восклицания (v4_ru их не умела)
+SILERO_URL = "https://models.silero.ai/models/tts/ru/v5_6_ru.pt"
 RATE = 16000
 LEVEL = 5000  # громкость речи как у фрагментов tools/build_voice.py
 
@@ -22,7 +23,7 @@ class Tts:
     def __init__(self, models_dir: str, speaker: str) -> None:
         import torch
         self.speaker = speaker
-        path = os.path.join(models_dir, "silero_v4_ru.pt")
+        path = os.path.join(models_dir, "silero_" + os.path.basename(SILERO_URL))
         if not os.path.exists(path):
             os.makedirs(models_dir, exist_ok=True)
             print(f"[TTS] скачиваю {SILERO_URL}", flush=True)
