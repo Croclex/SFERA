@@ -1,36 +1,45 @@
 # SFERA на MiniPC: docker compose up -d --build
 # Настройки — в файле .env рядом (образец: .env.example).
+#
+# LLM берётся из Ollama, установленной в системе (https://ollama.com/download):
+# сервер работает в сети хоста и обращается к ней по localhost:11434, порт
+# LLM в локальную сеть не открывается. Нет Ollama в системе — запустите её
+# в Docker вместе с сервером:
+#   docker compose --profile ollama up -d --build
 services:
   sfera:
     build: .
     restart: unless-stopped
-    ports:
-      - "8765:8765"
+    # Сеть хоста: localhost — это MiniPC, где слушает Ollama. Порт сервера
+    # 8765 открывается на MiniPC напрямую (и подчиняется ufw).
+    network_mode: host
     environment:
       SFERA_TZ: ${SFERA_TZ:-Asia/Tbilisi}
       SFERA_CITY: ${SFERA_CITY:-Тбилиси}
       SFERA_STT_MODEL: ${SFERA_STT_MODEL:-small}
       SFERA_STT_PROMPT: ${SFERA_STT_PROMPT:-}
       SFERA_LLM: ${SFERA_LLM:-1}
-      SFERA_LLM_URL: http://ollama:11434
+      SFERA_LLM_URL: ${SFERA_LLM_URL:-http://localhost:11434}
       SFERA_LLM_MODEL: ${SFERA_LLM_MODEL:-qwen2.5:7b}
+      SFERA_LLM_KEEP_ALIVE: ${SFERA_LLM_KEEP_ALIVE:-24h}
       SFERA_TTS_SPEAKER: ${SFERA_TTS_SPEAKER:-xenia}
     volumes:
       - models:/models  # Whisper и Silero скачиваются один раз
-    depends_on:
-      - ollama
 
+  # --- Ollama в Docker (только с --profile ollama) ---------------------------
   ollama:
-    image: ollama/ollama:0.5.7
+    profiles: ["ollama"]
+    image: ollama/ollama:0.40.12
     restart: unless-stopped
-    environment:
-      OLLAMA_KEEP_ALIVE: 24h  # модель остаётся в памяти: ответ без долгой загрузки
+    ports:
+      - "127.0.0.1:11434:11434"  # только для сервера на этом же MiniPC
     volumes:
       - ollama:/root/.ollama
 
-  # Один раз скачивает модель LLM (около 5 ГБ) и завершается
+  # Один раз скачивает модель LLM и завершается
   ollama-pull:
-    image: ollama/ollama:0.5.7
+    profiles: ["ollama"]
+    image: ollama/ollama:0.40.12
     depends_on:
       - ollama
     environment:

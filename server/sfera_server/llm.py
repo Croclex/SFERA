@@ -49,10 +49,11 @@ SCHEMA = {
 
 
 class Llm:
-    def __init__(self, url: str, model: str, timeout: float) -> None:
+    def __init__(self, url: str, model: str, timeout: float, keep_alive: str = "24h") -> None:
         self.url = url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.keep_alive = keep_alive
 
     def available(self) -> bool:
         try:
@@ -68,6 +69,12 @@ class Llm:
                 "model": self.model,
                 "stream": False,
                 "format": SCHEMA,
+                # Без «рассуждений» (gemma4, qwen3.5 и др.): они добавляют
+                # десятки секунд до ответа. Старые модели поле игнорируют.
+                "think": False,
+                # Модель остаётся в памяти: иначе первый запрос после паузы
+                # ждёт её загрузки с диска
+                "keep_alive": self.keep_alive,
                 "options": {"temperature": 0},
                 "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
             })

@@ -17,23 +17,32 @@
    sudo apt update && sudo apt install -y docker.io docker-compose-v2 git
    sudo usermod -aG docker $USER   # затем перелогиньтесь
    ```
-2. Код: заберите репозиторий SFERA через git и перейдите в папку сервера:
+2. Ollama для LLM (один раз) и модель:
+   ```bash
+   curl -fsSL https://ollama.com/install.sh | sh
+   ollama pull qwen2.5:7b          # модель из SFERA_LLM_MODEL в .env
+   ```
+   Встроенная видеокарта AMD (Radeon 780M и т. п.) по умолчанию не используется. Включить:
+   `sudo systemctl edit ollama` → в секцию `[Service]` строку `Environment="OLLAMA_IGPU_ENABLE=1"`,
+   затем `sudo systemctl restart ollama`. Без Ollama в системе её можно запустить в Docker:
+   `docker compose --profile ollama up -d --build` вместо команды из шага 4.
+3. Код: заберите репозиторий SFERA через git и перейдите в папку сервера:
    ```bash
    cd SFERA/server
    cp .env.example .env            # при желании поправьте настройки
    ```
-3. Запуск:
+4. Запуск:
    ```bash
    docker compose up -d --build
    ```
-   Первый запуск долгий: сборка образа, затем скачивание моделей (Whisper, Silero, LLM около 5 ГБ). Ход загрузки: `docker compose logs -f`. Готовность — строка `[SFERA] модели загружены`.
-4. Проверка (с MiniPC или с любого компьютера в сети):
+   Первый запуск долгий: сборка образа, затем скачивание моделей (Whisper, Silero). Ход загрузки: `docker compose logs -f`. Готовность — строка `[SFERA] модели загружены`.
+5. Проверка (с MiniPC или с любого компьютера в сети):
    ```bash
    curl http://localhost:8765/v1/health
    python3 tools/send.py http://localhost:8765 --text "поставь будильник на семь тридцать утра"
    python3 tools/send.py http://localhost:8765 --weather now
    ```
-5. Если включён файрвол, откройте порт для колонки: `sudo ufw allow 8765/tcp`.
+6. Если включён файрвол, откройте порт для колонки: `sudo ufw allow 8765/tcp`. Сервер работает в сети хоста, поэтому ufw для него действует (порт LLM 11434 наружу не открыт).
 
 Сервер стартует сам после перезагрузки MiniPC (`restart: unless-stopped`).
 

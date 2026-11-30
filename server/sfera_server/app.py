@@ -46,7 +46,7 @@ def _load() -> None:
     _models["tts"] = Tts(CONFIG.models_dir, CONFIG.tts_speaker)
     _models["stt"] = Stt(CONFIG.models_dir, CONFIG.stt_model, CONFIG.stt_compute, CONFIG.stt_threads,
                          CONFIG.stt_beam, CONFIG.stt_prompt)
-    _models["llm"] = Llm(CONFIG.llm_url, CONFIG.llm_model, CONFIG.llm_timeout) if CONFIG.llm_enabled else None
+    _models["llm"] = Llm(CONFIG.llm_url, CONFIG.llm_model, CONFIG.llm_timeout, CONFIG.llm_keep_alive) if CONFIG.llm_enabled else None
     llm = _models["llm"]
     print(f"[SFERA] версия {__version__}, модели загружены за {time.time() - t0:.0f} с: STT {CONFIG.stt_model}, TTS "
           f"{CONFIG.tts_speaker}, LLM {CONFIG.llm_model if llm else 'выключена'}"

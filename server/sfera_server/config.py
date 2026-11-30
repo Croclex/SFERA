@@ -26,6 +26,7 @@ class Config:
     llm_url: str = _env("SFERA_LLM_URL", "http://localhost:11434")
     llm_model: str = _env("SFERA_LLM_MODEL", "qwen2.5:7b")
     llm_timeout: float = float(_env("SFERA_LLM_TIMEOUT", "30"))
+    llm_keep_alive: str = _env("SFERA_LLM_KEEP_ALIVE", "24h")
     # Синтез ответов (Silero)
     tts_speaker: str = _env("SFERA_TTS_SPEAKER", "xenia")
     audio_ttl_s: int = int(_env("SFERA_AUDIO_TTL", "3600"))
