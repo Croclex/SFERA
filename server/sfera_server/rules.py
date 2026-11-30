@@ -22,6 +22,7 @@ MIN_UNIT = {"минута", "минуту", "минуты", "минут", "ми�
 SEC_UNIT = {"секунда", "секунду", "секунды", "секунд", "сек"}
 DAYPART = {"утра", "утром", "дня", "днем", "вечера", "вечером", "ночи", "ночью"}
 CANCEL = {"отмени", "отменить", "удали", "удалить", "выключи", "сними", "убери", "отключи"}
+ALL_WORDS = {"все", "всё"}
 WHEN_WORDS = {"сегодня", "завтра", "послезавтра", "сейчас", "на", "будет", "ли", "днем", "вечером", "утром",
               "ночью", "в", "во", "выходные", "неделе", "неделю", "какая", "какой", "погода", "погоду"}
 
@@ -215,11 +216,7 @@ def parse(text: str, now: datetime) -> Parsed | None:
 
     if _has(toks, "будильник", "разбуд"):
         if any(t in CANCEL for t in toks):
-            c = find_clock(toks)
-            slots = {}
-            if c:
-                slots["hour"], slots["minute"] = resolve_clock(c, toks)
-            return Parsed("alarm_cancel", slots)
+            return Parsed("alarm_cancel", _cancel_slots(toks))
         if _has(toks, "какие", "какой", "список", "сколько", "стоят", "установлен"):
             return Parsed("alarm_list")
         return _timed("alarm_set", toks, now)
@@ -232,7 +229,9 @@ def parse(text: str, now: datetime) -> Parsed | None:
             return Parsed("timer_set", {"seconds": d[0]})
         return Parsed("none", {"reason": "timer_no_duration"})
 
-    if _has(toks, "напомни", "напоминание"):
+    if _has(toks, "напомни", "напомина"):
+        if any(t in CANCEL for t in toks):
+            return Parsed("reminder_cancel", _cancel_slots(toks))
         p = _timed("reminder_set", toks, now)
         if p.intent == "reminder_set":
             p.slots["text"] = _reminder_text(toks)
@@ -261,6 +260,17 @@ def parse(text: str, now: datetime) -> Parsed | None:
     return None
 
 
+def _cancel_slots(toks: list) -> dict:
+    """Отмена: время (если названо) или all — «удали все будильники»."""
+    if any(t in ALL_WORDS for t in toks):
+        return {"all": True}
+    c = find_clock(toks)
+    if not c:
+        return {}
+    h, m = resolve_clock(c, toks)
+    return {"hour": h, "minute": m}
+
+
 def _timed(intent: str, toks: list, now: datetime) -> Parsed:
     """Будильник или напоминание: абсолютное время или «через N минут»."""
     if "через" in toks:
@@ -277,16 +287,37 @@ def _timed(intent: str, toks: list, now: datetime) -> Parsed:
 
 
 def _reminder_text(toks: list) -> str:
-    """«напомни мне купить хлеб в семь вечера» → «купить хлеб»."""
-    start = next(i for i, t in enumerate(toks) if isinstance(t, str) and t.startswith("напомн")) + 1
+    """«напомни мне купить хлеб в семь вечера» → «купить хлеб»;
+    «напомни в 23:58 купить хлеб», «напомни через 5 минут выключить плиту» —
+    текст после времени."""
+    # «напомни …», «поставь напоминание …»; без такого слова — с начала фразы
+    start = next((i + 1 for i, t in enumerate(toks) if isinstance(t, str) and t.startswith("напом")), 0)
     while start < len(toks) and toks[start] in ("мне", "нам", "пожалуйста", "что", "о", "об", "про"):
         start += 1
     stop = {"в", "во", "через", "завтра", "сегодня", "послезавтра", "к", "на", "утром", "вечером", "днем"}
-    words = []
-    for t in toks[start:]:
-        if t in stop or _is_int(t):
-            break
-        words.append(str(t))
+
+    def take(i: int) -> list[str]:
+        words = []
+        for t in toks[i:]:
+            if t in stop or _is_int(t):
+                break
+            words.append(str(t))
+        return words
+
+    words = take(start)
+    if not words:  # время названо раньше текста
+        end = None
+        if "через" in toks:
+            d = find_duration(toks, toks.index("через"))
+            end = d[2] if d else None
+        if end is None:
+            c = find_clock(toks)
+            end = c.end if c else None
+        if end is not None:
+            skip = stop | {"утра", "дня", "вечера", "ночи", "мне", "что", "о", "об", "про", "чтобы"}
+            while end < len(toks) and (toks[end] in skip or _is_int(toks[end])):
+                end += 1
+            words = take(end)
     return " ".join(words)
 
 

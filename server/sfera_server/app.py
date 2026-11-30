@@ -131,6 +131,12 @@ def intent(body: dict = Body(...)) -> dict:
         return _respond(Parsed("weather", {"when": when, "city": body.get("city")}), "", {})
     if name in ("time", "date"):
         return _respond(Parsed(name), "", {})
+    if name == "timer_left":
+        return _respond(Parsed("timer_left", {"seconds": int(body.get("seconds") or 0)}), "", {})
+    if name == "alarm_list":
+        alarms = [{"hour": int(a["hour"]) % 24, "minute": int(a["minute"]) % 60, "day": a.get("day")}
+                  for a in body.get("alarms") or [] if isinstance(a, dict) and "hour" in a and "minute" in a]
+        return _respond(Parsed("alarm_list", {"alarms": alarms}), "", {})
     raise HTTPException(400, f"неизвестное намерение {name!r}")
 
 

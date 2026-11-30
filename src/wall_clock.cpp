@@ -17,7 +17,9 @@ bool s_wasConnected = false;
 uint32_t s_lastAttempt = 0;
 volatile bool s_synced = false;
 
-volatile uint8_t s_lastReason = 0;  // причина последнего отключения (wifi_err_reason_t)
+// Уже напечатанные причины отключения (wifi_err_reason_t, бит на причину):
+// при каждой попытке их не повторяем, сбрасываются после подключения
+uint32_t s_shownReasons[8] = {};
 
 void onSync(struct timeval *) { s_synced = true; }
 
@@ -25,6 +27,7 @@ const char *reasonText(uint8_t r) {
   switch (r) {
     case WIFI_REASON_NO_AP_FOUND:
       return "сеть не найдена: далеко, выключена или только 5 ГГц (ESP32 видит лишь 2,4 ГГц)";
+    case WIFI_REASON_MIC_FAILURE:  // ESP32 так сообщает о неверном пароле WPA2
     case WIFI_REASON_AUTH_FAIL:
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
     case WIFI_REASON_HANDSHAKE_TIMEOUT:
@@ -41,8 +44,8 @@ const char *reasonText(uint8_t r) {
 
 void onDisconnected(arduino_event_id_t, arduino_event_info_t info) {
   const uint8_t r = info.wifi_sta_disconnected.reason;
-  if (r != s_lastReason) {  // одну и ту же причину не повторяем при каждой попытке
-    s_lastReason = r;
+  if (!(s_shownReasons[r >> 5] & (1u << (r & 31)))) {
+    s_shownReasons[r >> 5] |= 1u << (r & 31);
     Console::printf("[NET] не подключилась (%u): %s\n", r, reasonText(r));
   }
 }
@@ -103,7 +106,7 @@ void WallClock::update(uint32_t now) {
   if (connected != s_wasConnected) {
     s_wasConnected = connected;
     if (connected) {
-      s_lastReason = 0;
+      memset(s_shownReasons, 0, sizeof(s_shownReasons));
       Console::printf("[NET] Wi-Fi подключён, IP %s, сигнал %d дБм\n", WiFi.localIP().toString().c_str(),
                       WiFi.RSSI());
     } else {
@@ -147,7 +150,7 @@ void WallClock::scan() {
 }
 
 void WallClock::setWifi(const String &ssid, const String &pass) {
-  s_lastReason = 0;
+  memset(s_shownReasons, 0, sizeof(s_shownReasons));
   Settings::setWifi(ssid, pass);
   WiFi.disconnect(true);
   s_wasConnected = false;
@@ -191,6 +194,9 @@ void WallClock::printStatus() {
     Console::printf("Wi-Fi:  «%s», IP %s, %d дБм\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(),
                     WiFi.RSSI());
   } else {
-    Console::printf("Wi-Fi:  «%s», нет подключения\n", Settings::wifiSsid().c_str());
+    // Длина пароля (не сам пароль): у WPA2 он от 8 символов, короче — значит,
+    // при вводе что-то потерялось
+    Console::printf("Wi-Fi:  «%s», нет подключения (пароль %u симв.)\n", Settings::wifiSsid().c_str(),
+                    (unsigned)Settings::wifiPass().length());
   }
 }

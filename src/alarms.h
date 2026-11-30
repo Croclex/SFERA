@@ -1,0 +1,37 @@
+#pragma once
+
+#include <Arduino.h>
+
+// Будильники, напоминания и таймер. Будильники хранятся в NVS и переживают
+// перезагрузку (время — абсолютное, поэтому нужны точные часы: NTP или
+// `time`). Таймер — только до перезагрузки.
+namespace Alarms {
+// Что удалять: будильники, напоминания или всё
+enum class Which : uint8_t { Any, Alarm, Reminder };
+
+void begin();
+void update(uint32_t nowMs);  // проверка срабатываний и звонок, из loop()
+
+// day: today / tomorrow / after_tomorrow (как в ответе сервера). Если время
+// уже прошло — на сутки позже. note — текст напоминания, nullptr/"" — будильник.
+// false: часы не установлены или все ALARM_MAX слотов заняты.
+bool add(int hour, int minute, const char *day, const char *note = nullptr);
+int removeAt(int hour, int minute, Which which = Which::Any);  // сколько удалено
+bool removeNext(Which which = Which::Any);                     // ближайший
+int clear(Which which = Which::Any);                           // сколько удалено
+size_t count();
+// {"intent":"alarm_list","alarms":[{"hour":7,"minute":30,"day":"tomorrow"}, …]}
+String listJson();
+void print();
+
+// Звонок (будильник или таймер)
+bool ringing();
+void hold();         // wake word во время звонка: замолчать и ждать «стоп»/«отложи»
+void stopRinging();
+bool snooze();       // отложить звонящий будильник на ALARM_SNOOZE_MIN
+
+// Таймер (один)
+void startTimer(uint32_t seconds);
+bool cancelTimer();
+int32_t timerLeft();  // секунд до звонка, −1 — таймера нет
+}  // namespace Alarms

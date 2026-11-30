@@ -50,6 +50,25 @@ def duration_words(seconds: int) -> str:
     return " ".join(parts)
 
 
+def alarm_list_reply(alarms: list[dict]) -> str:
+    """Список будильников платы: [{"hour": 7, "minute": 30, "day": "tomorrow"}, …]."""
+    if not alarms:
+        return "Будильников нет."
+    items = [f"на {clock_words(a['hour'], a['minute'])}, {DAY_WORDS.get(a.get('day'), '')}".rstrip(", ")
+             for a in alarms]
+    if len(items) == 1:
+        return f"Будильник {items[0]}."
+    return "Будильники: " + "; ".join(items) + "."
+
+
+def timer_left_reply(seconds: int) -> str:
+    if seconds <= 0:
+        return "Таймер не запущен."
+    if seconds >= 120:  # секунды на длинном таймере не нужны
+        seconds = (seconds + 30) // 60 * 60
+    return f"Таймер прозвенит через {duration_words(seconds)}."
+
+
 def temp_words(t: int) -> str:
     """«плюс пять градусов», «минус один градус», «ноль градусов»."""
     if t == 0:
@@ -87,12 +106,19 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
     if i == "reminder_set":
         what = f": {s['text']}" if s.get("text") else ""
         return f"Напомню {DAY_WORDS[s['day']]} в {clock_words(s['hour'], s['minute'])}{what}."
-    if i == "alarm_cancel":
+    if i in ("alarm_cancel", "reminder_cancel"):
+        what = "будильник" if i == "alarm_cancel" else "напоминание"
+        if s.get("all"):
+            return f"Удаляю все {'будильники' if i == 'alarm_cancel' else 'напоминания'}."
         if "hour" in s:
-            return f"Отменяю будильник на {clock_words(s['hour'], s['minute'])}."
-        return "Отменяю будильник."
+            return f"Отменяю {what} на {clock_words(s['hour'], s['minute'])}."
+        return f"Отменяю {what}."
     if i == "alarm_list":
-        return None
+        # Из фразы — None: список будильников знает только плата, она пришлёт
+        # его в /v1/intent, тогда слот alarms заполнен
+        return alarm_list_reply(s["alarms"]) if "alarms" in s else None
+    if i == "timer_left":
+        return timer_left_reply(s.get("seconds", 0))
     if i == "timer_set":
         return f"Таймер на {duration_words(s['seconds'])}."
     if i == "timer_cancel":

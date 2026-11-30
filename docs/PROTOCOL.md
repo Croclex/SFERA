@@ -19,7 +19,11 @@ HTTP без шифрования внутри домашней сети, пор�
 ```json
 {"intent": "weather", "when": "now"}
 {"intent": "weather", "when": "tomorrow"}
+{"intent": "timer_left", "seconds": 275}
+{"intent": "alarm_list", "alarms": [{"hour": 7, "minute": 30, "day": "tomorrow"}]}
 ```
+
+`timer_left` и `alarm_list` нужны потому, что таймер и будильники живут на плате: она присылает свои данные, сервер только составляет фразу («Таймер прозвенит через пять минут», «Будильник на семь часов тридцать минут, завтра»).
 
 ## `POST /v1/say`
 
@@ -49,9 +53,10 @@ HTTP без шифрования внутри домашней сети, пор�
 
 | intent | slots | что делает плата |
 |---|---|---|
-| `alarm_set` | `hour`, `minute`, `day` (`today`/`tomorrow`) | ставит будильник (этап 6) |
-| `alarm_cancel` | `hour`, `minute` (если названо) | отменяет |
-| `alarm_list` | — | перечисляет свои будильники через `/v1/say` |
+| `alarm_set` | `hour`, `minute`, `day` (`today`/`tomorrow`) | ставит будильник |
+| `alarm_cancel` | `hour`, `minute` (если названо) или `all: true` | отменяет будильник на это время, ближайший или все (напоминания не трогает) |
+| `reminder_cancel` | `hour`, `minute` (если названо) или `all: true` | то же для напоминаний |
+| `alarm_list` | — | присылает свои будильники в `/v1/intent` и проигрывает ответ |
 | `timer_set` | `seconds` | запускает таймер |
 | `timer_cancel` | — | отменяет таймер |
 | `reminder_set` | `text`, `hour`, `minute`, `day` | ставит напоминание |

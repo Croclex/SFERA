@@ -11,11 +11,13 @@
 
 namespace {
 
-// Элемент очереди: тон или файл
+// Элемент очереди: тон, файл или PCM в памяти
 struct Item {
-  uint16_t freq;  // тон: частота (0 — пауза)
-  uint16_t ms;    // тон: длительность
-  char path[32];  // файл: путь в LittleFS; пусто — это тон
+  uint16_t freq;     // тон: частота (0 — пауза)
+  uint16_t ms;       // тон: длительность
+  char path[32];     // файл: путь в LittleFS
+  int16_t *pcm;      // буфер: PCM моно (освобождается после проигрывания)
+  uint32_t samples;  // буфер: число сэмплов
 };
 
 constexpr size_t CHUNK = 256;      // стерео-кадров за один write
@@ -86,13 +88,34 @@ void writeFile(const Item &it) {
   f.close();
 }
 
+void writeBuffer(const Item &it) {
+  static int16_t buf[CHUNK * 2];
+  const float gain = min(1.0f, s_amp * VOICE_GAIN);
+  for (uint32_t i = 0; i < it.samples && !s_abort;) {
+    const size_t n = min<size_t>(CHUNK, it.samples - i);
+    for (size_t k = 0; k < n; k++) {
+      const int16_t s = (int16_t)(it.pcm[i + k] * gain);
+      buf[2 * k] = s;
+      buf[2 * k + 1] = s;
+    }
+    writeStereo(buf, n);
+    i += n;
+  }
+}
+
 void speakerTask(void *) {
   Item it;
   for (;;) {
     if (xQueueReceive(s_queue, &it, portMAX_DELAY) != pdTRUE) continue;
     s_abort = false;
-    if (it.path[0]) writeFile(it);
-    else writeTone(it);
+    if (it.pcm) {
+      writeBuffer(it);
+      free(it.pcm);
+    } else if (it.path[0]) {
+      writeFile(it);
+    } else {
+      writeTone(it);
+    }
     if (--s_pending <= 0) {
       s_pending = 0;
       s_quietAt = millis() + TAIL_MS;
@@ -152,14 +175,23 @@ bool AudioOut::begin() {
 }
 
 void AudioOut::tone(uint16_t freqHz, uint16_t ms) {
-  Item it{freqHz, ms, {0}};
+  Item it{freqHz, ms, {0}, nullptr, 0};
   enqueue(it);
 }
 
 bool AudioOut::playFile(const char *path) {
-  Item it{0, 0, {0}};
+  Item it{0, 0, {0}, nullptr, 0};
   strlcpy(it.path, path, sizeof(it.path));
   return enqueue(it);
+}
+
+bool AudioOut::playBuffer(int16_t *pcm, size_t samples) {
+  Item it{0, 0, {0}, pcm, (uint32_t)samples};
+  if (!pcm || !samples || !enqueue(it)) {
+    free(pcm);
+    return false;
+  }
+  return true;
 }
 
 void AudioOut::stop() {
@@ -167,7 +199,10 @@ void AudioOut::stop() {
   // Сначала выбрасываем очередь, потом прерываем текущий звук: задача
   // доиграет текущий фрагмент максимум на CHUNK кадров (16 мс)
   Item it;
-  while (xQueueReceive(s_queue, &it, 0) == pdTRUE) s_pending--;
+  while (xQueueReceive(s_queue, &it, 0) == pdTRUE) {
+    free(it.pcm);
+    s_pending--;
+  }
   s_abort = true;
 }
 

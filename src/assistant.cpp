@@ -1,11 +1,15 @@
 #include "assistant.h"
 
+#include "alarms.h"
 #include "audio_out.h"
 #include "commands.h"
 #include "config.h"
 #include "detector.h"
 #include "led.h"
 #include "log.h"
+#include "server_link.h"
+#include "settings.h"
+#include "voice.h"
 
 namespace {
 enum class State { WaitWake, Listening };
@@ -13,6 +17,9 @@ enum class State { WaitWake, Listening };
 QueueHandle_t s_events = nullptr;
 State s_state = State::WaitWake;
 uint32_t s_deadline = 0;
+// Запись фразы для сервера идёт в этом сеансе (после wake word или
+// переспроса сервера). Номер запроса — чтобы узнать свой ответ.
+uint32_t s_phraseGen = 0;
 
 void enterListening(uint32_t now, uint32_t extraMs = 0) {
   s_state = State::Listening;
@@ -22,8 +29,21 @@ void enterListening(uint32_t now, uint32_t extraMs = 0) {
 
 void enterWaitWake() {
   s_state = State::WaitWake;
+  s_phraseGen = 0;
   Led::setMode(Led::Mode::Idle);
 }
+
+// Начать запись фразы для сервера (если он задан и есть Wi-Fi)
+void startPhrase() {
+  if (Backend::listen()) {
+    s_phraseGen = Backend::generation();
+    Console::printf("[ASR] говорите — фраза уйдёт на сервер\n");
+  } else {
+    s_phraseGen = 0;
+  }
+}
+
+bool phraseActive() { return s_phraseGen && s_phraseGen == Backend::generation() && Backend::busy(); }
 
 void handle(const DetectionEvent &ev, uint32_t now) {
   const char *src = ev.simulated ? " (serial)" : "";
@@ -38,10 +58,19 @@ void handle(const DetectionEvent &ev, uint32_t now) {
 
   if (s_state == State::WaitWake) {
     if (isWake) {
+      if (Alarms::ringing()) {
+        // Звонок замолкает, колонка ждёт «стоп» или «отложи»
+        Console::printf("[ASR] wake word во время звонка → пауза, жду «стоп» или «отложи»\n");
+        Alarms::hold();
+        AudioOut::playWake();
+        enterListening(now);
+        return;
+      }
       Console::printf("[ASR] wake word '%s' %.2f%s → слушаю команду %d с\n", ev.label, ev.confidence, src,
-                  LISTEN_WINDOW_MS / 1000);
+                      LISTEN_WINDOW_MS / 1000);
       AudioOut::playWake();
       enterListening(now);
+      startPhrase();
     } else {
       Console::printf("[ASR] '%s' %.2f%s проигнорировано: сначала wake word\n", ev.label, ev.confidence, src);
     }
@@ -57,6 +86,13 @@ void handle(const DetectionEvent &ev, uint32_t now) {
     enterListening(now);
     return;
   }
+
+  // Локальная команда важнее фразы для сервера: та же речь уже понята
+  if (phraseActive()) {
+    Console::printf("[ASR] локальная команда — фраза на сервер не нужна\n");
+    Backend::cancel();
+  }
+  s_phraseGen = 0;
 
   // Любая распознанная после wake word команда — короткая белая вспышка
   const uint32_t flashMs = Led::flash();
@@ -74,6 +110,103 @@ void handle(const DetectionEvent &ev, uint32_t now) {
   enterListening(millis(), flashMs + busyMs);
   Console::printf("[ASR] жду следующую команду %d с\n", LISTEN_WINDOW_MS / 1000);
 }
+
+// --- Ответ сервера ---------------------------------------------------------------
+
+// Выполняет намерение. Возвращает false, если вместо ответа сервера плата
+// уже ответила сама (например, отменять нечего).
+bool apply(const Backend::Result &r) {
+  const char *i = r.intent;
+  if (!strcmp(i, "alarm_set") || !strcmp(i, "reminder_set")) {
+    const bool reminder = i[0] == 'r';
+    if (!Alarms::add(r.hour, r.minute, r.day, reminder ? (r.note[0] ? r.note : "напоминание") : nullptr)) {
+      Voice::say("no_time");
+      return false;
+    }
+    return true;
+  }
+  if (!strcmp(i, "alarm_cancel") || !strcmp(i, "reminder_cancel")) {
+    const bool reminder = i[0] == 'r';
+    const Alarms::Which which = reminder ? Alarms::Which::Reminder : Alarms::Which::Alarm;
+    if (!reminder && Alarms::ringing() && !r.all && !r.hasTime) {
+      Alarms::stopRinging();
+      return true;
+    }
+    const bool done = r.all       ? Alarms::clear(which) > 0
+                      : r.hasTime ? Alarms::removeAt(r.hour, r.minute, which) > 0
+                                  : Alarms::removeNext(which);
+    if (!done) {
+      // «Будильников нет»; своего фрагмента для напоминаний нет — сигнал ошибки
+      if (reminder) AudioOut::playError();
+      else Voice::say("no_alarm");
+      return false;
+    }
+    return true;
+  }
+  if (!strcmp(i, "alarm_list")) {
+    // Сервер не знает будильников платы: шлём список, ответ придёт отдельно
+    Backend::intent(Alarms::listJson().c_str());
+    return true;
+  }
+  if (!strcmp(i, "timer_set")) {
+    if (r.seconds > 0) Alarms::startTimer(r.seconds);
+    return true;
+  }
+  if (!strcmp(i, "timer_cancel")) {
+    if (!Alarms::cancelTimer()) {
+      Voice::say("no_timer");
+      return false;
+    }
+    return true;
+  }
+  if (!strcmp(i, "volume_set") && r.level >= 1 && r.level <= VOLUME_STEPS) {
+    Settings::setVolume(r.level);
+    AudioOut::setVolume(r.level);
+    Console::printf("[VOL] громкость %d/%d\n", r.level, VOLUME_STEPS);
+  }
+  return true;  // погода, время, ответ LLM, «не поняла» — только голос
+}
+
+void handleResult(Backend::Result &r, uint32_t now) {
+  const bool mine = r.kind == Backend::Kind::Phrase && r.gen == s_phraseGen;
+  if (r.gen != Backend::generation()) {  // устарел: был запрос новее
+    free(r.pcm);
+    return;
+  }
+  if (mine) s_phraseGen = 0;
+
+  if (!r.ok) {
+    free(r.pcm);
+    if (r.silence) {
+      Console::printf("[ASR] фразы не было\n");
+      return;  // окно ожидания закончится само
+    }
+    Console::printf("[SRV] ошибка: %s\n", r.error);
+    AudioOut::playError();
+    return;
+  }
+
+  uint32_t ms = 0;
+  bool speak = true;
+  if (r.kind == Backend::Kind::Phrase) {
+    Led::flash();
+    speak = apply(r);
+  }
+  if (speak && r.pcm) {
+    ms = r.samples * 1000 / AUDIO_SAMPLE_RATE;
+    AudioOut::playBuffer(r.pcm, r.samples);
+  } else {
+    free(r.pcm);
+  }
+
+  // Переспрос («На какое время?», «Не поняла») — сразу слушаем ответ
+  if (mine && !strcmp(r.intent, "none") && ms) {
+    enterListening(now, ms);
+    startPhrase();
+  } else if (s_state == State::Listening) {
+    enterListening(now, ms);
+  }
+}
 }  // namespace
 
 void Assistant::begin(QueueHandle_t events) {
@@ -88,8 +221,18 @@ void Assistant::update(uint32_t now) {
     handle(ev, now);
   }
 
+  Backend::Result r;
+  while (Backend::poll(r)) handleResult(r, now);
+
+  // Пока пишется фраза или сервер думает, окно не закрываем
+  if (s_state == State::Listening && phraseActive()) {
+    s_deadline = max<int32_t>(s_deadline - now, LISTEN_GRACE_MS) + now;
+    return;
+  }
   if (s_state == State::Listening && (int32_t)(now - s_deadline) >= 0) {
     Console::printf("[ASR] %d с без команд → жду wake word\n", LISTEN_WINDOW_MS / 1000);
+    // Разбудили во время звонка и ничего не сказали — человек проснулся
+    Alarms::stopRinging();
     AudioOut::playTimeout();
     enterWaitWake();
   }

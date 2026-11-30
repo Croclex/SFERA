@@ -33,3 +33,17 @@ void Settings::setWifi(const String &ssid, const String &pass) {
 
 String Settings::timezone() { return s_prefs.isKey("tz") ? s_prefs.getString("tz") : String(TIMEZONE_POSIX); }
 void Settings::setTimezone(const String &tz) { s_prefs.putString("tz", tz); }
+
+String Settings::server() { return s_prefs.isKey("srv") ? s_prefs.getString("srv") : String(); }
+void Settings::setServer(const String &hostPort) {
+  if (hostPort.isEmpty()) s_prefs.remove("srv");
+  else s_prefs.putString("srv", hostPort);
+}
+
+size_t Settings::loadBlob(const char *key, void *buf, size_t size) {
+  return s_prefs.isKey(key) ? s_prefs.getBytes(key, buf, size) : 0;
+}
+void Settings::saveBlob(const char *key, const void *buf, size_t size) {
+  if (size) s_prefs.putBytes(key, buf, size);
+  else s_prefs.remove(key);
+}

@@ -1,9 +1,11 @@
 #include "commands.h"
 
+#include "alarms.h"
 #include "audio_out.h"
 #include "config.h"
 #include "led.h"
 #include "log.h"
+#include "server_link.h"
 #include "settings.h"
 #include "voice.h"
 #include "wall_clock.h"
@@ -56,14 +58,24 @@ static uint32_t changeVolume(int delta) {
 static uint32_t cmdVolumeUp() { return changeVolume(+1); }
 static uint32_t cmdVolumeDown() { return changeVolume(-1); }
 
-// «Стоп» прерывает то, что колонка говорит или играет. Позже — и звонок
-// будильника, и музыку.
+// «Стоп» выключает звонок будильника или таймера и прерывает то, что колонка
+// говорит или играет
 static uint32_t cmdStop() {
+  Alarms::stopRinging();
   AudioOut::stop();
   return 0;
 }
 
-// --- Заглушки до следующих этапов -----------------------------------------------
+// Два коротких тона — «сделано» (своих голосовых фрагментов для этого нет)
+static uint32_t done() {
+  AudioOut::tone(0, 120);
+  AudioOut::tone(1320, 90);
+  AudioOut::tone(0, 60);
+  AudioOut::tone(1760, 120);
+  return 390;
+}
+
+// --- Заглушки -----------------------------------------------------------------
 // Блютуз внешней колонки: способ управления ещё не выбран (ESP32-S3 не умеет
 // классический Bluetooth). Пока только ответ голосом.
 static uint32_t cmdBtOn() {
@@ -76,14 +88,52 @@ static uint32_t cmdBtOff() {
   return Voice::say("bt_off");
 }
 
-// Погода — через сервер на MiniPC (этапы 5–6)
-static uint32_t cmdWeather() { return Voice::say("weather_na"); }
+// --- Погода — через сервер (ответ придёт позже и проиграется сам) -------------
+static uint32_t weather(const char *when) {
+  char json[64];
+  snprintf(json, sizeof(json), "{\"intent\":\"weather\",\"when\":\"%s\"}", when);
+  if (Backend::intent(json)) return 0;
+  Console::printf("[CMD] погода: сервер не задан или нет Wi-Fi\n");
+  return Voice::say("weather_na");
+}
+static uint32_t cmdWeatherNow() { return weather("now"); }
+static uint32_t cmdWeatherTomorrow() { return weather("tomorrow"); }
 
-// Будильники и таймеры ставятся голосом через сервер (этап 6). Пока их не
-// бывает, поэтому ответ один.
-static uint32_t cmdSnooze() { return Voice::say("no_alarm_ringing"); }
-static uint32_t cmdCancelAlarm() { return Voice::say("no_alarm"); }
-static uint32_t cmdNoTimer() { return Voice::say("no_timer"); }
+// --- Будильники и таймер (ставятся голосом через сервер) ----------------------
+static uint32_t cmdSnooze() {
+  if (Alarms::snooze()) return done();
+  return Voice::say("no_alarm_ringing");
+}
+
+static uint32_t cmdCancelAlarm() {
+  if (Alarms::ringing()) {
+    Alarms::stopRinging();
+    return done();
+  }
+  if (Alarms::removeNext(Alarms::Which::Alarm)) return done();
+  return Voice::say("no_alarm");
+}
+
+static uint32_t cmdCancelTimer() {
+  if (Alarms::cancelTimer()) return done();
+  return Voice::say("no_timer");
+}
+
+static uint32_t cmdTimerLeft() {
+  const int32_t left = Alarms::timerLeft();
+  if (left < 0) return Voice::say("no_timer");
+  char json[64];
+  snprintf(json, sizeof(json), "{\"intent\":\"timer_left\",\"seconds\":%ld}", (long)left);
+  if (Backend::intent(json)) return 0;
+  // Без сервера — минуты фрагментами («пять минут»)
+  const int m = (left + 59) / 60;
+  if (m < 60) {
+    char ids[8];
+    snprintf(ids, sizeof(ids), "m%02d", m);
+    return Voice::say(ids);
+  }
+  return done();
+}
 
 // ===========================================================================
 // Список команд. Новая команда:
@@ -94,8 +144,8 @@ static const Command kCommands[] = {
     {"migni", "Мигни светодиодом", cmdBlink},
     {"time", "Сколько сейчас времени", cmdTime},
     {"date", "Какое сегодня число", cmdDate},
-    {"weather_now", "Какая сейчас погода", cmdWeather},
-    {"weather_tomorrow", "Какая завтра погода", cmdWeather},
+    {"weather_now", "Какая сейчас погода", cmdWeatherNow},
+    {"weather_tomorrow", "Какая завтра погода", cmdWeatherTomorrow},
     {"bt_on", "Включи блютуз", cmdBtOn},
     {"bt_off", "Выключи блютуз", cmdBtOff},
     {"volume_up", "Громче", cmdVolumeUp},
@@ -103,8 +153,8 @@ static const Command kCommands[] = {
     {"stop", "Стоп", cmdStop},
     {"snooze", "Отложи", cmdSnooze},
     {"cancel_alarm", "Отмени будильник", cmdCancelAlarm},
-    {"cancel_timer", "Отмени таймер", cmdNoTimer},
-    {"timer_left", "Сколько осталось", cmdNoTimer},
+    {"cancel_timer", "Отмени таймер", cmdCancelTimer},
+    {"timer_left", "Сколько осталось", cmdTimerLeft},
 };
 
 const Command *Commands::find(const char *label) {

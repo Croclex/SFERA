@@ -8,6 +8,7 @@
 
 #include <Arduino.h>
 
+#include "alarms.h"
 #include "assistant.h"
 #include "audio_in.h"
 #include "audio_out.h"
@@ -16,6 +17,7 @@
 #include "detector.h"
 #include "led.h"
 #include "log.h"
+#include "server_link.h"
 #include "settings.h"
 #include "version.h"
 #include "voice.h"
@@ -99,6 +101,8 @@ static void printInfo() {
   Console::printf("Голос:  %u фрагментов в LittleFS\n", (unsigned)Voice::count());
   Console::printf("Громк.: %d/%d\n", Settings::volume(), VOLUME_STEPS);
   WallClock::printStatus();
+  Console::printf("Сервер: %s\n", Backend::address().isEmpty() ? "не задан (server <IP>)" : Backend::address().c_str());
+  Console::printf("Будильников: %u\n", (unsigned)Alarms::count());
   Commands::printAll();
   Console::printf("===========================\n");
 }
@@ -126,7 +130,14 @@ static void printHelp() {
       "  time ГГГГ-ММ-ДД ЧЧ:ММ — установить время вручную (без Wi-Fi)\n"
       "  tz <POSIX TZ> — часовой пояс, например tz <+04>-4 (Тбилиси)\n"
       "  vol [1-10]    — громкость\n"
-      "  say <id …>    — произнести фрагменты, например: say now h14 m25\n");
+      "  say <id …>    — произнести фрагменты, например: say now h14 m25\n"
+      "  server        — адрес сервера MiniPC и его состояние\n"
+      "  server <IP>[:порт] — задать сервер (порт по умолчанию 8765), server off — забыть\n"
+      "  ask <текст>   — отправить фразу на сервер текстом, как будто её сказали\n"
+      "  alarm         — будильники и таймер\n"
+      "  alarm ЧЧ:ММ   — поставить будильник (ближайшее такое время)\n"
+      "  alarm del ЧЧ:ММ | clear | stop — удалить / удалить все / выключить звонок\n"
+      "  timer <сек>   — таймер, timer off — отменить\n");
 }
 
 static void showLevel() {
@@ -204,6 +215,49 @@ static void handleVolume(char *arg) {
   Console::printf("[VOL] громкость %d/%d\n", Settings::volume(), VOLUME_STEPS);
 }
 
+static void handleServer(char *arg) {
+  if (arg && !strcmp(arg, "off")) {
+    Backend::setAddress("");
+    Console::printf("[SRV] сервер забыт\n");
+    return;
+  }
+  if (arg && *arg) Backend::setAddress(arg);
+  Backend::printStatus();
+}
+
+static void handleAsk(char *arg) {
+  if (!Backend::askText(arg)) Console::printf("[SRV] сервер не задан или нет Wi-Fi\n");
+}
+
+static void handleAlarm(char *arg) {
+  int h, m;
+  if (!arg || !*arg) {
+    Alarms::print();
+  } else if (!strcmp(arg, "clear")) {
+    Console::printf("[ALARM] удалено будильников и напоминаний: %d\n", Alarms::clear());
+  } else if (!strcmp(arg, "stop")) {
+    Alarms::stopRinging();
+  } else if (sscanf(arg, "del %d:%d", &h, &m) == 2) {
+    Console::printf("[ALARM] удалено: %d\n", Alarms::removeAt(h, m));
+  } else if (sscanf(arg, "%d:%d", &h, &m) == 2 && h >= 0 && h < 24 && m >= 0 && m < 60) {
+    Alarms::add(h, m, "today");
+  } else {
+    Console::printf("Формат: alarm 07:30 | alarm del 07:30 | alarm clear | alarm stop\n");
+  }
+}
+
+static void handleTimer(char *arg) {
+  if (arg && !strcmp(arg, "off")) {
+    Console::printf(Alarms::cancelTimer() ? "[TIMER] отменён\n" : "[TIMER] таймера нет\n");
+  } else if (arg && atoi(arg) > 0) {
+    Alarms::startTimer(atoi(arg));
+  } else {
+    const int32_t left = Alarms::timerLeft();
+    if (left < 0) Console::printf("[TIMER] таймера нет\n");
+    else Console::printf("[TIMER] осталось %ld с\n", (long)left);
+  }
+}
+
 static void handleLine(char *line) {
   char *arg = strchr(line, ' ');
   if (arg) {
@@ -236,6 +290,10 @@ static void handleLine(char *line) {
   else if (!strcmp(line, "tz") && arg && *arg) WallClock::setTimezone(arg);
   else if (!strcmp(line, "vol")) handleVolume(arg);
   else if (!strcmp(line, "say") && arg && *arg) Voice::say(arg);
+  else if (!strcmp(line, "server")) handleServer(arg);
+  else if (!strcmp(line, "ask") && arg && *arg) handleAsk(arg);
+  else if (!strcmp(line, "alarm")) handleAlarm(arg);
+  else if (!strcmp(line, "timer")) handleTimer(arg);
   else if (*line) Console::printf("Неизвестная команда '%s'. Введите help\n", line);
 }
 
@@ -296,6 +354,8 @@ void setup() {
   Detector::begin(s_events);
   Assistant::begin(s_events);
   WallClock::begin();
+  Backend::begin();
+  Alarms::begin();
 
   printInfo();
   printHelp();
@@ -314,6 +374,7 @@ void loop() {
   last = now;
   pollSerial();
   WallClock::update(now);
+  Alarms::update(now);
   Assistant::update(now);  // светодиод обновляет своя задача (led.cpp)
   delay(5);
 }

@@ -100,6 +100,10 @@ void detectorTask(void *) {
     ei_impulse_result_t result = {};
 
     const EI_IMPULSE_ERROR err = run_classifier_continuous(&signal, &result, false);
+    // Отдать ядро задачам ниже приоритетом: если распознавание отстаёт от
+    // микрофона, AudioIn::read не ждёт, и без паузы задача крутится без
+    // перерыва — срабатывает сторожевой таймер
+    vTaskDelay(1);
     if (err != EI_IMPULSE_OK) {
       Console::printf("[EI] ошибка классификатора: %d\n", (int)err);
       continue;
@@ -210,7 +214,11 @@ bool Detector::begin(QueueHandle_t events) {
   // Ядро 0 (рядом с микрофоном и динамиком, они почти всё время ждут I2S):
   // шаг модели занимает ~280 мс без пауз, и на ядре 1 он задерживал loop(),
   // а с ним реакцию на wake word
-  xTaskCreatePinnedToCore(detectorTask, "detector", 16384, nullptr, 5, nullptr, 0);
+  // Ядро 1: на ядре 0 работает Wi-Fi. Вместе они не укладывались в ядро во
+  // время подключения к сети, и плата перезагружалась по сторожевому таймеру.
+  // Приоритет 1, как у loop(): расчёт (до 400 мс на шаг) делит ядро с loop()
+  // по очереди, а не держит его целиком; светодиод и сервер выше приоритетом.
+  xTaskCreatePinnedToCore(detectorTask, "detector", 16384, nullptr, 1, nullptr, 1);
   return true;
 }
 

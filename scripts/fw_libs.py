@@ -8,7 +8,7 @@ Import("env")  # noqa: F821
 
 import os
 
-FW_LIBS = ["FS", "Network", "LittleFS", "WiFi", "Preferences"]
+FW_LIBS = ["FS", "Network", "LittleFS", "WiFi", "Preferences", "HTTPClient", "NetworkClientSecure"]
 
 fw = env.PioPlatform().get_package_dir("framework-arduinoespressif32")  # noqa: F821
 if fw:

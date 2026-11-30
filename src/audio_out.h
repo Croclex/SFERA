@@ -14,6 +14,11 @@ void tone(uint16_t freqHz, uint16_t ms);
 // Поставить в очередь PCM-файл из LittleFS. false, если очередь полна.
 bool playFile(const char *path);
 
+// Поставить в очередь PCM 16 кГц моно из памяти (ответ сервера). Буфер
+// переходит во владение AudioOut и освобождается free() после проигрывания
+// (и при ошибке).
+bool playBuffer(int16_t *pcm, size_t samples);
+
 // Прервать текущий звук и очистить очередь
 void stop();
 

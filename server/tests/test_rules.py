@@ -143,3 +143,55 @@ def test_numbers():
     assert with_unit(5, "градус", "градуса", "градусов") == "пять градусов"
     assert with_unit(12, "час", "часа", "часов") == "двенадцать часов"
     assert digits_to_words("Высота 8848 метров") == "Высота восемь тысяч восемьсот сорок восемь метров"
+
+
+def test_board_replies():
+    from sfera_server.replies import alarm_list_reply, timer_left_reply
+    assert alarm_list_reply([]) == "Будильников нет."
+    assert alarm_list_reply([{"hour": 7, "minute": 30, "day": "tomorrow"}]) == \
+        "Будильник на семь часов тридцать минут, завтра."
+    assert alarm_list_reply([{"hour": 7, "minute": 0, "day": "today"}, {"hour": 21, "minute": 1, "day": "tomorrow"}]) == \
+        "Будильники: на семь часов, сегодня; на двадцать один час одну минуту, завтра."
+    assert timer_left_reply(0) == "Таймер не запущен."
+    assert timer_left_reply(90) == "Таймер прозвенит через одну минуту тридцать секунд."
+    assert timer_left_reply(299) == "Таймер прозвенит через пять минут."
+
+
+@pytest.mark.parametrize("text, intent, slots", [
+    ("отмени будильник", "alarm_cancel", {}),
+    ("отмени будильник на 7:30", "alarm_cancel", {"hour": 7, "minute": 30}),
+    ("удали все будильники", "alarm_cancel", {"all": True}),
+    ("отмени напоминание", "reminder_cancel", {}),
+    ("удали напоминание на 9:00", "reminder_cancel", {"hour": 9, "minute": 0}),
+    ("удали все напоминания", "reminder_cancel", {"all": True}),
+    ("отмени напоминание позвонить маме", "reminder_cancel", {}),
+])
+def test_cancel(text, intent, slots):
+    assert p(text) == (intent, slots)
+
+
+def test_reminder_without_verb():
+    # раньше падало с StopIteration (HTTP 500)
+    r = parse("поставь напоминание на 9:00 позвонить маме", NOW)
+    assert r.intent == "reminder_set" and (r.slots["hour"], r.slots["minute"]) == (9, 0)
+
+
+def test_cancel_replies():
+    from sfera_server.replies import build
+    from sfera_server.rules import Parsed
+    assert build(Parsed("alarm_cancel", {"all": True}), NOW, "Тбилиси") == "Удаляю все будильники."
+    assert build(Parsed("reminder_cancel", {"hour": 9, "minute": 0}), NOW, "Тбилиси") == \
+        "Отменяю напоминание на девять часов."
+    assert build(Parsed("reminder_cancel", {}), NOW, "Тбилиси") == "Отменяю напоминание."
+
+
+@pytest.mark.parametrize("text, note", [
+    ("напомни мне купить хлеб в семь вечера", "купить хлеб"),
+    ("напомни в 23:58 купить хлеб", "купить хлеб"),
+    ("напомни завтра в девять утра позвонить маме", "позвонить маме"),
+    ("напомни через 5 минут выключить плиту", "выключить плиту"),
+    ("поставь напоминание на 9:00 позвонить маме", "позвонить маме"),
+])
+def test_reminder_text(text, note):
+    r = parse(text, NOW)
+    assert r.intent == "reminder_set" and r.slots["text"] == note
