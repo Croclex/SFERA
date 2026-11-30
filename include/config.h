@@ -34,7 +34,28 @@
 #define SPK_DIN_PIN 7
 
 #define SPK_SAMPLE_RATE 16000
-#define SPK_VOLUME 0.25f   // 0.0 … 1.0
+// Громкость шагами 1…VOLUME_STEPS («Громче»/«Тише», `vol <N>`), сохраняется
+// в NVS. Амплитуда тона = VOLUME_MAX_AMP × (шаг / VOLUME_STEPS)²:
+// квадрат, чтобы шаги звучали примерно равномерно. Шаг 6 ≈ прежние 0,25.
+#define VOLUME_STEPS 10
+#define VOLUME_DEFAULT_STEP 6
+#define VOLUME_MAX_AMP 0.7f
+// Голос громче тона на той же амплитуде звучит тише (у речи меньше средняя
+// мощность, чем у синуса): множитель для голосовых фрагментов
+#define VOICE_GAIN 3.0f
+// Папка голосовых фрагментов в LittleFS (tools/build_voice.py → data/v)
+#define VOICE_DIR "/v"
+
+// --- Wi-Fi и время -----------------------------------------------------------
+// Имя и пароль сети задаются командой `wifi` в мониторе и хранятся в NVS
+// платы, в прошивке и репозитории их нет.
+// Часовой пояс в формате POSIX TZ. Тбилиси: UTC+4 без летнего времени
+// (знак в POSIX обратный). Меняется командой `tz`.
+#define TIMEZONE_POSIX "<+04>-4"
+#define NTP_SERVER_1 "pool.ntp.org"
+#define NTP_SERVER_2 "time.google.com"
+// Повторная попытка подключения к Wi-Fi после обрыва, мс
+#define WIFI_RETRY_MS 30000
 
 // --- Встроенный RGB-светодиод WS2812 -----------------------------------------
 // На большинстве DevKitC-1 v1.1 и клонов это GPIO48, на v1.0 — GPIO38.

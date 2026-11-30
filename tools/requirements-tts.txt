@@ -1,0 +1,10 @@
+# Окружение для синтетического датасета (tools/synth_tts.py, augment_synth.py, replay_record.py)
+#   ~/.platformio/penv/bin/python -m venv .venv-tts
+#   .venv-tts/bin/pip install -r tools/requirements-tts.txt
+torch
+numpy
+scipy
+pyyaml
+piper-tts
+pyserial
+certifi

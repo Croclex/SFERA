@@ -4,7 +4,7 @@
 //                                                           │
 //   MAX98357 ×2 ◀─I2S1─ сигналы ◀── конечный автомат ◀──────┘ ──▶ команды
 //
-// Команды в Serial (monitor 921600): help, info, lvl, wake, cmd <метка>, rec <мс>
+// Команды в Serial (monitor 921600): help — список
 
 #include <Arduino.h>
 
@@ -16,6 +16,10 @@
 #include "detector.h"
 #include "led.h"
 #include "log.h"
+#include "settings.h"
+#include "version.h"
+#include "voice.h"
+#include "wall_clock.h"
 
 static QueueHandle_t s_events = nullptr;
 static uint32_t s_loopMaxGap = 0;  // самая долгая пауза loop(), мс (`led`)
@@ -82,6 +86,7 @@ static void classifyFromSerial(uint32_t bytes) {
 
 static void printInfo() {
   Console::printf("\n========== SFERA ==========\n");
+  Console::printf("Версия: %s\n", SFERA_VERSION);
   Console::printf("Chip:   %s rev %d, %lu MHz\n", ESP.getChipModel(), ESP.getChipRevision(),
               (unsigned long)ESP.getCpuFreqMHz());
   Console::printf("Flash:  %lu MB\n", (unsigned long)(ESP.getFlashChipSize() / (1024 * 1024)));
@@ -91,6 +96,9 @@ static void printInfo() {
   Console::printf("Модель: %s\n", Detector::hasModel() ? "Edge Impulse" : "нет (тестовый режим)");
   Console::printf("Wake:   '%s', окно команд %d с\n", WAKE_LABEL, LISTEN_WINDOW_MS / 1000);
   Console::printf("Режим:  %s\n", Assistant::stateName());
+  Console::printf("Голос:  %u фрагментов в LittleFS\n", (unsigned)Voice::count());
+  Console::printf("Громк.: %d/%d\n", Settings::volume(), VOLUME_STEPS);
+  WallClock::printStatus();
   Commands::printAll();
   Console::printf("===========================\n");
 }
@@ -110,7 +118,15 @@ static void printHelp() {
       "  led           — состояние светодиода (режим, цвет, макс. пауза обновления)\n"
       "  trig [clear]  — выгрузить звук последних всплесков (tools/dump_triggers.py)\n"
       "  trig drop     — забыть сохранённые всплески (перед тихой сессией)\n"
-      "  rec <мс>      — записать клип (для tools/record_dataset.py)\n");
+      "  rec <мс>      — записать клип (для tools/record_dataset.py)\n"
+      "  wifi <сеть> <пароль> — подключиться к Wi-Fi (имя с пробелами — в кавычках)\n"
+      "  wifi off      — забыть сеть\n"
+      "  wifi scan     — какие сети 2,4 ГГц видит плата\n"
+      "  time          — время, часовой пояс, состояние Wi-Fi\n"
+      "  time ГГГГ-ММ-ДД ЧЧ:ММ — установить время вручную (без Wi-Fi)\n"
+      "  tz <POSIX TZ> — часовой пояс, например tz <+04>-4 (Тбилиси)\n"
+      "  vol [1-10]    — громкость\n"
+      "  say <id …>    — произнести фрагменты, например: say now h14 m25\n");
 }
 
 static void showLevel() {
@@ -124,6 +140,68 @@ static void showLevel() {
     Console::printf("  %5d |%s\n", p, bar);
     delay(200);
   }
+}
+
+// `wifi <сеть> <пароль>`, `wifi "<сеть с пробелами>" <пароль>`, `wifi off`.
+// Пароль в лог не печатается.
+static void handleWifi(char *arg) {
+  if (!arg || !*arg) {
+    WallClock::printStatus();
+    return;
+  }
+  if (!strcmp(arg, "off")) {
+    WallClock::setWifi("", "");
+    return;
+  }
+  if (!strcmp(arg, "scan")) {
+    WallClock::scan();
+    return;
+  }
+  String ssid, pass;
+  if (*arg == '"') {
+    char *end = strchr(arg + 1, '"');
+    if (!end) {
+      Console::printf("Нет закрывающей кавычки в имени сети\n");
+      return;
+    }
+    *end = 0;
+    ssid = arg + 1;
+    pass = end + 1;
+  } else {
+    char *sp = strchr(arg, ' ');
+    if (sp) *sp++ = 0;
+    ssid = arg;
+    pass = sp ? sp : "";
+  }
+  pass.trim();
+  WallClock::setWifi(ssid, pass);
+}
+
+static void handleTime(char *arg) {
+  if (!arg || !*arg) {
+    WallClock::printStatus();
+    return;
+  }
+  int y, mo, d, h, mi;
+  if (sscanf(arg, "%d-%d-%d %d:%d", &y, &mo, &d, &h, &mi) == 5 && WallClock::setManual(y, mo, d, h, mi)) {
+    WallClock::printStatus();
+  } else {
+    Console::printf("Формат: time 2026-11-30 14:25\n");
+  }
+}
+
+static void handleVolume(char *arg) {
+  if (arg && *arg) {
+    const int v = atoi(arg);
+    if (v < 1 || v > VOLUME_STEPS) {
+      Console::printf("Громкость 1…%d\n", VOLUME_STEPS);
+      return;
+    }
+    Settings::setVolume(v);
+    AudioOut::setVolume(v);
+    AudioOut::tone(1000, 150);
+  }
+  Console::printf("[VOL] громкость %d/%d\n", Settings::volume(), VOLUME_STEPS);
 }
 
 static void handleLine(char *line) {
@@ -153,19 +231,38 @@ static void handleLine(char *line) {
   else if (!strcmp(line, "cls") && arg) classifyFromSerial(strtoul(arg, nullptr, 10));
   else if (!strcmp(line, "trig") && arg && !strcmp(arg, "drop")) Detector::dropCaptures();
   else if (!strcmp(line, "trig")) Detector::dumpCaptures(arg && !strcmp(arg, "clear"));
+  else if (!strcmp(line, "wifi")) handleWifi(arg);
+  else if (!strcmp(line, "time")) handleTime(arg);
+  else if (!strcmp(line, "tz") && arg && *arg) WallClock::setTimezone(arg);
+  else if (!strcmp(line, "vol")) handleVolume(arg);
+  else if (!strcmp(line, "say") && arg && *arg) Voice::say(arg);
   else if (*line) Console::printf("Неизвестная команда '%s'. Введите help\n", line);
 }
 
 static void pollSerial() {
-  static char line[64];
+  static char line[160];  // `wifi` с длинным паролем
   static size_t len = 0;
+  static int escape = 0;
   while (Serial.available()) {
     const char c = (char)Serial.read();
-    if (c == '\r') continue;
-    if (c == '\n') {
-      line[len] = 0;
-      handleLine(line);
-      len = 0;
+    // Конец строки — и \n (скрипты), и \r (Enter в мониторе PlatformIO).
+    // Пустые строки пропускаем, чтобы \r\n не давал двух команд.
+    if (c == '\r' || c == '\n') {
+      if (len) {
+        line[len] = 0;
+        handleLine(line);
+        len = 0;
+      }
+    } else if (c == '\b' || c == 0x7f) {
+      // Backspace в мониторе приходит символом: стираем, а не добавляем в строку
+      if (len) len--;
+    } else if ((uint8_t)c < 0x20) {
+      // Прочие управляющие коды (стрелки — ESC-последовательности и т. п.)
+      // пропускаем: иначе «wifi» с невидимым символом — неизвестная команда,
+      // а пароль сохраняется испорченным
+      if (c == 0x1b) escape = 2;
+    } else if (escape) {
+      escape--;  // хвост ESC-последовательности стрелки: «[A», «[D»…
     } else if (len < sizeof(line) - 1) {
       line[len++] = c;
     }
@@ -184,6 +281,7 @@ void setup() {
   }
 
   Console::begin();
+  Settings::begin();
   Led::begin();
 
   if (!psramFound()) {
@@ -193,9 +291,11 @@ void setup() {
   s_events = xQueueCreate(8, sizeof(DetectionEvent));
 
   const bool spkOk = AudioOut::begin();
+  AudioOut::setVolume(Settings::volume());
   const bool micOk = AudioIn::begin();
   Detector::begin(s_events);
   Assistant::begin(s_events);
+  WallClock::begin();
 
   printInfo();
   printHelp();
@@ -213,6 +313,7 @@ void loop() {
   if (last && now - last > s_loopMaxGap) s_loopMaxGap = now - last;
   last = now;
   pollSerial();
+  WallClock::update(now);
   Assistant::update(now);  // светодиод обновляет своя задача (led.cpp)
   delay(5);
 }

@@ -12,3 +12,10 @@ dataset*/
 .DS_Store
 __pycache__/
 *.pyc
+.venv*/
+.cache/
+synth/
+data/
+
+# Генерируется при сборке (scripts/version.py)
+include/version.h

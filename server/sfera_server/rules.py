@@ -1,0 +1,322 @@
+"""Разбор фраз правилами (без LLM): будильник, таймер, напоминание, погода,
+время, дата, громкость, музыка.
+
+Даты считает код: из фразы берутся часы и минуты, «сегодня или завтра»
+определяется по текущему времени. Всё, что правила не поняли, уходит в LLM.
+"""
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from .numbers import ORDINAL_GEN, tokens_with_numbers
+
+
+@dataclass
+class Parsed:
+    intent: str
+    slots: dict = field(default_factory=dict)
+
+
+HOUR_UNIT = {"час", "часа", "часов", "ч"}
+MIN_UNIT = {"минута", "минуту", "минуты", "минут", "мин"}
+SEC_UNIT = {"секунда", "секунду", "секунды", "секунд", "сек"}
+DAYPART = {"утра", "утром", "дня", "днем", "вечера", "вечером", "ночи", "ночью"}
+CANCEL = {"отмени", "отменить", "удали", "удалить", "выключи", "сними", "убери", "отключи"}
+WHEN_WORDS = {"сегодня", "завтра", "послезавтра", "сейчас", "на", "будет", "ли", "днем", "вечером", "утром",
+              "ночью", "в", "во", "выходные", "неделе", "неделю", "какая", "какой", "погода", "погоду"}
+
+
+def _is_int(t) -> bool:
+    return isinstance(t, int) and not isinstance(t, bool)
+
+
+def _has(toks: list, *stems: str) -> bool:
+    return any(isinstance(t, str) and t.startswith(s) for t in toks for s in stems)
+
+
+# --- Время суток --------------------------------------------------------------------
+@dataclass
+class Clock:
+    hour: int
+    minute: int
+    end: int  # индекс токена после выражения
+
+
+def _ordgen(t) -> int | None:
+    return ORDINAL_GEN.get(t) if isinstance(t, str) else None
+
+
+def find_clock(toks: list) -> Clock | None:
+    """Первое выражение времени суток в токенах."""
+    n = len(toks)
+    for i, t in enumerate(toks):
+        nxt = toks[i + 1] if i + 1 < n else None
+        nxt2 = toks[i + 2] if i + 2 < n else None
+        if t == "полдень":
+            return Clock(12, 0, i + 1)
+        if t == "полночь":
+            return Clock(0, 0, i + 1)
+        # «полвосьмого», «пол восьмого», «половина восьмого»
+        if isinstance(t, str) and t.startswith("пол") and _ordgen(t[3:]):
+            h = _ordgen(t[3:])
+            return Clock((h - 1) or 12, 30, i + 1)
+        if t in ("пол", "половина", "половину", "половине") and _ordgen(nxt):
+            h = _ordgen(nxt)
+            return Clock((h - 1) or 12, 30, i + 2)
+        if t == "четверть" and _ordgen(nxt):
+            h = _ordgen(nxt)
+            return Clock((h - 1) or 12, 15, i + 2)
+        # «без четверти восемь», «без пятнадцати восемь», «без десяти минут девять»
+        if t == "без":
+            j = i + 1
+            if j < n and toks[j] == "четверти":
+                m, j = 15, j + 1
+            elif j < n and _is_int(toks[j]) and 0 < toks[j] < 60:
+                m, j = toks[j], j + 1
+                if j < n and toks[j] in MIN_UNIT:
+                    j += 1
+            else:
+                continue
+            if j < n and _is_int(toks[j]) and 1 <= toks[j] <= 24:
+                h = toks[j]
+                return Clock((h - 1) % 24 if h > 1 else 12, 60 - m, j + 1)
+            continue
+        # «на час ночи», «в час дня»: «час» без числа — это 1
+        if t == "час" and i and toks[i - 1] in ("на", "в") and (nxt is None or nxt in DAYPART):
+            return Clock(1, 0, i + 1)
+        # «на 645», «в 1930»: Whisper иногда склеивает часы и минуты в одно число
+        prev0 = toks[i - 1] if i else None
+        if _is_int(t) and 100 <= t <= 2359 and t % 100 < 60 and prev0 in ("на", "в", "к"):
+            return Clock(t // 100, t % 100, i + 1)
+        if not _is_int(t) or t > 24:
+            continue
+        # «7:30»
+        if nxt == ":" and _is_int(nxt2):
+            return Clock(t % 24, nxt2, i + 3)
+        # «семь часов тридцать минут», «семь часов»
+        if nxt in HOUR_UNIT:
+            j = i + 2
+            m = 0
+            if j < n and _is_int(toks[j]) and toks[j] < 60:
+                m, j = toks[j], j + 1
+                if j < n and toks[j] in MIN_UNIT:
+                    j += 1
+            elif j < n and toks[j] == "ровно":
+                j += 1
+            return Clock(t % 24, m, j)
+        # «семь тридцать», «семь ноль пять», «семь ноль ноль»
+        if _is_int(nxt) and nxt < 60 and nxt2 not in MIN_UNIT | HOUR_UNIT | SEC_UNIT:
+            if nxt == 0 and _is_int(nxt2) and nxt2 < 10:
+                return Clock(t % 24, nxt2, i + 3)
+            return Clock(t % 24, nxt, i + 2)
+        # «на семь», «в семь утра» — только после предлога, иначе это любое число
+        prev = toks[i - 1] if i else None
+        if prev in ("на", "в", "к") and nxt not in MIN_UNIT | SEC_UNIT:
+            return Clock(t % 24, 0, i + 1)
+    return None
+
+
+def resolve_clock(c: Clock, toks: list) -> tuple[int, int]:
+    """«утра/дня/вечера/ночи» → 24-часовое время. Без них время понимается
+    буквально в 24-часовом формате: «семь тридцать» — 07:30, «девятнадцать
+    тридцать» — 19:30 (команды 10 и 11 из списка)."""
+    h, m = c.hour, c.minute
+    part = next((t for t in toks if t in DAYPART), None)
+    if part in ("утра", "утром"):
+        return (0 if h == 12 else h), m
+    if part in ("дня", "днем"):
+        return (h + 12 if 1 <= h <= 6 else h), m
+    if part in ("вечера", "вечером"):
+        return (h + 12 if h < 12 else h), m
+    if part in ("ночи", "ночью"):
+        if h == 12:
+            return 0, m
+        return (h + 12 if 9 <= h < 12 else h), m
+    return h % 24, m
+
+
+def day_for(h: int, m: int, toks: list, now: datetime) -> str:
+    if "послезавтра" in toks:
+        return "after_tomorrow"
+    if "завтра" in toks:
+        return "tomorrow"
+    if "сегодня" in toks:
+        return "today"
+    return "today" if (h, m) > (now.hour, now.minute) else "tomorrow"
+
+
+# --- Длительность ------------------------------------------------------------------
+def find_duration(toks: list, start: int = 0) -> tuple[int, int, int] | None:
+    """Длительность в секундах с позиции start. Возвращает (секунды, начало, конец)."""
+    total = 0.0
+    first = None
+    i = start
+    n = len(toks)
+    last_unit = None
+    while i < n:
+        t = toks[i]
+        nxt = toks[i + 1] if i + 1 < n else None
+        if t in ("полчаса", "получаса"):
+            total += 1800
+        elif t in ("полминуты", "полминутки"):
+            total += 30
+        elif t in ("полтора", "полторы") and nxt in HOUR_UNIT | MIN_UNIT | SEC_UNIT:
+            total += 1.5 * _unit_seconds(nxt)
+            last_unit = nxt
+            i += 1
+        elif _is_int(t):
+            half = 0.0
+            j = i + 1
+            if j + 1 < n and toks[j] == "с" and toks[j + 1] in ("половиной", "половинкой"):
+                half, j = 0.5, j + 2
+            if j < n and toks[j] in HOUR_UNIT | MIN_UNIT | SEC_UNIT:
+                total += (t + half) * _unit_seconds(toks[j])
+                last_unit = toks[j]
+                i = j
+            elif last_unit in HOUR_UNIT and t < 60:
+                total += t * 60  # «час двадцать»
+                last_unit = "минут"
+            elif last_unit in MIN_UNIT and t < 60:
+                total += t  # «пять минут тридцать»
+                last_unit = "секунд"
+            else:
+                break
+        elif t in ("час", "минуту", "минутку", "секунду") and last_unit is None:
+            total += _unit_seconds(t)
+            last_unit = t
+        elif t == "и" and first is not None:
+            pass
+        else:
+            if first is not None:
+                break
+            i += 1
+            continue
+        if first is None:
+            first = i
+        i += 1
+    if not total:
+        return None
+    return int(round(total)), first, i
+
+
+def _unit_seconds(u: str) -> int:
+    if u in HOUR_UNIT:
+        return 3600
+    if u in MIN_UNIT or u in ("минутку",):
+        return 60
+    return 1
+
+
+# --- Намерения ---------------------------------------------------------------------
+def parse(text: str, now: datetime) -> Parsed | None:
+    toks = tokens_with_numbers(text)
+    if not toks:
+        return None
+
+    if _has(toks, "будильник", "разбуд"):
+        if any(t in CANCEL for t in toks):
+            c = find_clock(toks)
+            slots = {}
+            if c:
+                slots["hour"], slots["minute"] = resolve_clock(c, toks)
+            return Parsed("alarm_cancel", slots)
+        if _has(toks, "какие", "какой", "список", "сколько", "стоят", "установлен"):
+            return Parsed("alarm_list")
+        return _timed("alarm_set", toks, now)
+
+    if _has(toks, "таймер", "засеки"):
+        if any(t in CANCEL for t in toks):
+            return Parsed("timer_cancel")
+        d = find_duration(toks)
+        if d:
+            return Parsed("timer_set", {"seconds": d[0]})
+        return Parsed("none", {"reason": "timer_no_duration"})
+
+    if _has(toks, "напомни", "напоминание"):
+        p = _timed("reminder_set", toks, now)
+        if p.intent == "reminder_set":
+            p.slots["text"] = _reminder_text(toks)
+        return p
+
+    if _has(toks, "погод", "градус", "температур"):
+        return Parsed("weather", {"when": _weather_when(toks), "city": _city(toks)})
+
+    joined = " ".join(str(t) for t in toks)
+    if "который час" in joined or "сколько времени" in joined or "сколько сейчас времени" in joined \
+            or joined in ("время", "сколько время"):
+        return Parsed("time")
+    if ("число" in toks or "дата" in toks or "день недели" in joined or "какой сегодня день" in joined) \
+            and _has(toks, "како", "сегодня"):
+        return Parsed("date")
+
+    if "громкость" in toks:
+        lvl = next((t for t in toks if _is_int(t)), None)
+        if lvl is not None and 0 <= lvl <= 10:
+            return Parsed("volume_set", {"level": max(1, lvl)})
+
+    if _has(toks, "музык", "песн", "трек", "плейлист", "альбом", "исполнител") and \
+            _has(toks, "постав", "включ", "сыграй", "играй", "запусти"):
+        return Parsed("music_play", {"query": _music_query(toks)})
+
+    return None
+
+
+def _timed(intent: str, toks: list, now: datetime) -> Parsed:
+    """Будильник или напоминание: абсолютное время или «через N минут»."""
+    if "через" in toks:
+        d = find_duration(toks, toks.index("через"))
+        if d:
+            t = now + timedelta(seconds=d[0])
+            day = "today" if t.date() == now.date() else "tomorrow"
+            return Parsed(intent, {"hour": t.hour, "minute": t.minute, "day": day})
+    c = find_clock(toks)
+    if not c:
+        return Parsed("none", {"reason": f"{intent}_no_time"})
+    h, m = resolve_clock(c, toks)
+    return Parsed(intent, {"hour": h, "minute": m, "day": day_for(h, m, toks, now)})
+
+
+def _reminder_text(toks: list) -> str:
+    """«напомни мне купить хлеб в семь вечера» → «купить хлеб»."""
+    start = next(i for i, t in enumerate(toks) if isinstance(t, str) and t.startswith("напомн")) + 1
+    while start < len(toks) and toks[start] in ("мне", "нам", "пожалуйста", "что", "о", "об", "про"):
+        start += 1
+    stop = {"в", "во", "через", "завтра", "сегодня", "послезавтра", "к", "на", "утром", "вечером", "днем"}
+    words = []
+    for t in toks[start:]:
+        if t in stop or _is_int(t):
+            break
+        words.append(str(t))
+    return " ".join(words)
+
+
+def _weather_when(toks: list) -> str:
+    if "послезавтра" in toks:
+        return "after_tomorrow"
+    if "завтра" in toks:
+        return "tomorrow"
+    if "сейчас" in toks or "окном" in toks or "улице" in toks:
+        return "now"
+    return "today"
+
+
+def _city(toks: list) -> str | None:
+    """Слова после «в/во» до служебного слова: «в нью-йорке», «в санкт петербурге»."""
+    for i, t in enumerate(toks):
+        if t in ("в", "во") and i + 1 < len(toks):
+            words = []
+            for w in toks[i + 1:]:
+                if not isinstance(w, str) or w in WHEN_WORDS or w.startswith("градус"):
+                    break
+                words.append(w)
+            if words and words[0] not in ("выходные", "окном"):
+                return " ".join(words)
+    return None
+
+
+def _music_query(toks: list) -> str:
+    keys = ("музык", "песн", "трек", "плейлист", "альбом", "исполнител", "группу")
+    for i, t in enumerate(toks):
+        if isinstance(t, str) and t.startswith(keys):
+            return " ".join(str(x) for x in toks[i + 1:])
+    return ""

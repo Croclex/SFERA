@@ -1,0 +1,43 @@
+# SFERA на MiniPC: docker compose up -d --build
+# Настройки — в файле .env рядом (образец: .env.example).
+services:
+  sfera:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      SFERA_TZ: ${SFERA_TZ:-Asia/Tbilisi}
+      SFERA_CITY: ${SFERA_CITY:-Тбилиси}
+      SFERA_STT_MODEL: ${SFERA_STT_MODEL:-small}
+      SFERA_STT_PROMPT: ${SFERA_STT_PROMPT:-}
+      SFERA_LLM: ${SFERA_LLM:-1}
+      SFERA_LLM_URL: http://ollama:11434
+      SFERA_LLM_MODEL: ${SFERA_LLM_MODEL:-qwen2.5:7b}
+      SFERA_TTS_SPEAKER: ${SFERA_TTS_SPEAKER:-xenia}
+    volumes:
+      - models:/models  # Whisper и Silero скачиваются один раз
+    depends_on:
+      - ollama
+
+  ollama:
+    image: ollama/ollama:0.5.7
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: 24h  # модель остаётся в памяти: ответ без долгой загрузки
+    volumes:
+      - ollama:/root/.ollama
+
+  # Один раз скачивает модель LLM (около 5 ГБ) и завершается
+  ollama-pull:
+    image: ollama/ollama:0.5.7
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: ollama:11434
+    entrypoint: ["/bin/sh", "-c", "sleep 5 && ollama pull ${SFERA_LLM_MODEL:-qwen2.5:7b}"]
+    restart: "no"
+
+volumes:
+  models:
+  ollama:

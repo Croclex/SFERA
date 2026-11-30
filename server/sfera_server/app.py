@@ -1,0 +1,158 @@
+"""HTTP API сервера SFERA (протокол: docs/PROTOCOL.md).
+
+  uvicorn sfera_server.app:app --host 0.0.0.0 --port 8765
+"""
+
+import hashlib
+import threading
+import time
+
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import Response
+
+from . import __version__, replies, rules
+from .config import CONFIG
+from .rules import Parsed
+
+RATE = 16000
+MAX_UTTERANCE_S = 15
+
+app = FastAPI(title="SFERA server", version=__version__)
+
+_models: dict = {}
+_audio: dict[str, tuple[float, bytes]] = {}
+_audio_lock = threading.Lock()
+
+
+@app.on_event("startup")
+def _load() -> None:
+    from .llm import Llm
+    from .stt import Stt
+    from .tts import Tts
+    t0 = time.time()
+    _models["tts"] = Tts(CONFIG.models_dir, CONFIG.tts_speaker)
+    _models["stt"] = Stt(CONFIG.models_dir, CONFIG.stt_model, CONFIG.stt_compute, CONFIG.stt_threads,
+                         CONFIG.stt_beam, CONFIG.stt_prompt)
+    _models["llm"] = Llm(CONFIG.llm_url, CONFIG.llm_model, CONFIG.llm_timeout) if CONFIG.llm_enabled else None
+    llm = _models["llm"]
+    print(f"[SFERA] версия {__version__}, модели загружены за {time.time() - t0:.0f} с: STT {CONFIG.stt_model}, TTS "
+          f"{CONFIG.tts_speaker}, LLM {CONFIG.llm_model if llm else 'выключена'}"
+          f"{'' if not llm or llm.available() else ' (недоступна: ' + CONFIG.llm_url + ')'}", flush=True)
+
+
+def _store_audio(pcm: bytes) -> str | None:
+    if not pcm:
+        return None
+    aid = hashlib.sha1(pcm).hexdigest()[:16]
+    now = time.time()
+    with _audio_lock:
+        for k in [k for k, (ts, _) in _audio.items() if now - ts > CONFIG.audio_ttl_s]:
+            del _audio[k]
+        _audio[aid] = (now, pcm)
+    return f"/v1/audio/{aid}.pcm"
+
+
+def _respond(parsed: Parsed, text: str, timing: dict) -> dict:
+    now = CONFIG.now()
+    t0 = time.time()
+    try:
+        reply = replies.build(parsed, now, CONFIG.city)
+    except Exception as e:  # сеть до Open-Meteo и т. п.
+        print(f"[SFERA] ошибка ответа: {e}", flush=True)
+        reply = "Не получилось узнать. Попробуйте позже." if parsed.intent == "weather" else None
+    timing["reply"] = int((time.time() - t0) * 1000)
+    t0 = time.time()
+    pcm = _models["tts"].synth(reply) if reply else b""
+    timing["tts"] = int((time.time() - t0) * 1000)
+    out = {
+        "text": text,
+        "intent": parsed.intent,
+        "slots": {k: v for k, v in parsed.slots.items() if k not in ("reason", "answer")},
+        "reply": reply,
+        "audio": _store_audio(pcm),
+        "audio_ms": len(pcm) // 2 * 1000 // RATE,
+        "timing_ms": timing,
+    }
+    print(f"[SFERA] «{text}» → {parsed.intent} {out['slots']} «{reply}» {timing}", flush=True)
+    return out
+
+
+def understand(text: str) -> tuple[Parsed, dict]:
+    """Текст → намерение: сначала правила, потом LLM."""
+    timing = {}
+    t0 = time.time()
+    if not text.strip():
+        return Parsed("none", {"reason": "empty"}), timing
+    parsed = rules.parse(text, CONFIG.now())
+    timing["rules"] = int((time.time() - t0) * 1000)
+    if parsed is None or parsed.intent == "none":
+        llm = _models.get("llm")
+        if llm:
+            t0 = time.time()
+            from_llm = llm.parse(text, CONFIG.now())
+            timing["llm"] = int((time.time() - t0) * 1000)
+            # переспрос правил («на какое время?») точнее, чем «не поняла» от LLM
+            if from_llm and (from_llm.intent != "none" or parsed is None):
+                parsed = from_llm
+    return parsed or Parsed("none"), timing
+
+
+@app.post("/v1/utterance")
+async def utterance(request: Request) -> dict:
+    pcm = await request.body()
+    if len(pcm) < RATE // 5 or len(pcm) % 2:
+        raise HTTPException(400, "нужен PCM 16 кГц 16 бит моно")
+    if len(pcm) > MAX_UTTERANCE_S * RATE * 2:
+        raise HTTPException(413, f"не длиннее {MAX_UTTERANCE_S} с")
+    from starlette.concurrency import run_in_threadpool
+
+    def work() -> dict:
+        t0 = time.time()
+        text = _models["stt"].transcribe(pcm)
+        stt_ms = int((time.time() - t0) * 1000)
+        parsed, timing = understand(text)
+        return _respond(parsed, text, {"stt": stt_ms, **timing})
+    return await run_in_threadpool(work)
+
+
+@app.post("/v1/text")
+def text_endpoint(body: dict = Body(...)) -> dict:
+    """Отладка без звука: {"text": "поставь будильник на семь"}."""
+    text = str(body.get("text", ""))
+    parsed, timing = understand(text)
+    return _respond(parsed, text, timing)
+
+
+@app.post("/v1/intent")
+def intent(body: dict = Body(...)) -> dict:
+    name = body.get("intent")
+    if name == "weather":
+        when = body.get("when") if body.get("when") in ("now", "today", "tomorrow", "after_tomorrow") else "today"
+        return _respond(Parsed("weather", {"when": when, "city": body.get("city")}), "", {})
+    if name in ("time", "date"):
+        return _respond(Parsed(name), "", {})
+    raise HTTPException(400, f"неизвестное намерение {name!r}")
+
+
+@app.post("/v1/say")
+def say(body: dict = Body(...)) -> dict:
+    text = str(body.get("text", "")).strip()
+    if not text:
+        raise HTTPException(400, "пустой текст")
+    return _respond(Parsed("answer", {"answer": text}), "", {})
+
+
+@app.get("/v1/audio/{aid}.pcm")
+def audio(aid: str) -> Response:
+    with _audio_lock:
+        hit = _audio.get(aid)
+    if not hit:
+        raise HTTPException(404, "нет такого ответа (истёк срок хранения)")
+    return Response(hit[1], media_type="application/octet-stream")
+
+
+@app.get("/v1/health")
+def health() -> dict:
+    llm = _models.get("llm")
+    return {"ok": bool(_models), "version": __version__, "stt": CONFIG.stt_model, "llm": bool(llm and llm.available()),
+            "tts": CONFIG.tts_speaker, "tz": CONFIG.tz, "city": CONFIG.city}

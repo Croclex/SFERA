@@ -1,0 +1,38 @@
+"""Настройки сервера из переменных окружения (docker-compose.yml, .env)."""
+
+import os
+from dataclasses import dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+
+def _env(name: str, default: str) -> str:
+    return os.environ.get(name, default).strip()
+
+
+@dataclass(frozen=True)
+class Config:
+    tz: str = _env("SFERA_TZ", "Asia/Tbilisi")
+    city: str = _env("SFERA_CITY", "Тбилиси")
+    models_dir: str = _env("SFERA_MODELS_DIR", os.path.join(os.path.dirname(__file__), "..", "models"))
+    # Распознавание речи (faster-whisper): tiny, base, small, medium, large-v3-turbo
+    stt_model: str = _env("SFERA_STT_MODEL", "small")
+    stt_compute: str = _env("SFERA_STT_COMPUTE", "int8")
+    stt_threads: int = int(_env("SFERA_STT_THREADS", "0"))  # 0 — все ядра
+    stt_beam: int = int(_env("SFERA_STT_BEAM", "1"))
+    stt_prompt: str = _env("SFERA_STT_PROMPT", "")  # доп. подсказка: свои города, имена
+    # LLM через Ollama: запасной разбор фраз и свободные ответы
+    llm_enabled: bool = _env("SFERA_LLM", "1") == "1"
+    llm_url: str = _env("SFERA_LLM_URL", "http://localhost:11434")
+    llm_model: str = _env("SFERA_LLM_MODEL", "qwen2.5:7b")
+    llm_timeout: float = float(_env("SFERA_LLM_TIMEOUT", "30"))
+    # Синтез ответов (Silero)
+    tts_speaker: str = _env("SFERA_TTS_SPEAKER", "xenia")
+    audio_ttl_s: int = int(_env("SFERA_AUDIO_TTL", "3600"))
+
+    def now(self) -> datetime:
+        """Местное время без tzinfo (правила сравнивают часы и минуты)."""
+        return datetime.now(ZoneInfo(self.tz)).replace(tzinfo=None)
+
+
+CONFIG = Config()

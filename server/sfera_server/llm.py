@@ -1,0 +1,117 @@
+"""Запасной разбор через локальную LLM (Ollama): фразы, которые не поняли
+правила, и свободные вопросы.
+
+LLM только извлекает поля (часы, минуты, город…) в строгом JSON по схеме.
+Даты и проверку значений делает код, как и для правил.
+"""
+
+import json
+from datetime import datetime
+
+import httpx
+
+from .rules import Parsed, day_for
+
+SYSTEM = """Ты — голосовой ассистент умной колонки «Сфера». Пользователь сказал фразу (распознанную \
+автоматически, возможны ошибки). Определи намерение и заполни поля JSON.
+
+Намерения:
+- alarm_set: поставить будильник. hour (0–23), minute. Если сказано «через N минут/часов» — \
+delay_seconds вместо hour/minute. «утра/дня/вечера/ночи» переведи в 24 часа; без них час понимай буквально.
+- timer_set: таймер. seconds — длительность.
+- reminder_set: напоминание. text — о чём напомнить, hour/minute или delay_seconds.
+- weather: погода. city — город в именительном падеже или null; when: now, today, tomorrow, after_tomorrow.
+- music_play: включить музыку. query — что именно.
+- answer: любой другой вопрос или просьба. answer — короткий ответ по-русски, одно-два предложения, \
+без цифр (числа словами), без латиницы, без списков и разметки.
+- none: фраза бессмысленна или обрывается.
+
+Поле day: today, tomorrow или after_tomorrow, только если день назван явно, иначе null."""
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "intent": {"type": "string",
+                   "enum": ["alarm_set", "timer_set", "reminder_set", "weather", "music_play", "answer", "none"]},
+        "hour": {"type": ["integer", "null"]},
+        "minute": {"type": ["integer", "null"]},
+        "delay_seconds": {"type": ["integer", "null"]},
+        "day": {"type": ["string", "null"]},
+        "seconds": {"type": ["integer", "null"]},
+        "city": {"type": ["string", "null"]},
+        "when": {"type": ["string", "null"]},
+        "query": {"type": ["string", "null"]},
+        "text": {"type": ["string", "null"]},
+        "answer": {"type": ["string", "null"]},
+    },
+    "required": ["intent"],
+}
+
+
+class Llm:
+    def __init__(self, url: str, model: str, timeout: float) -> None:
+        self.url = url.rstrip("/")
+        self.model = model
+        self.timeout = timeout
+
+    def available(self) -> bool:
+        try:
+            r = httpx.get(f"{self.url}/api/tags", timeout=3)
+            names = [m["name"] for m in r.json().get("models", [])]
+            return any(n == self.model or n.split(":")[0] == self.model for n in names)
+        except Exception:
+            return False
+
+    def ask(self, text: str) -> dict | None:
+        try:
+            r = httpx.post(f"{self.url}/api/chat", timeout=self.timeout, json={
+                "model": self.model,
+                "stream": False,
+                "format": SCHEMA,
+                "options": {"temperature": 0},
+                "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
+            })
+            r.raise_for_status()
+            return json.loads(r.json()["message"]["content"])
+        except Exception as e:
+            print(f"[LLM] ошибка: {e}", flush=True)
+            return None
+
+    def parse(self, text: str, now: datetime) -> Parsed | None:
+        j = self.ask(text)
+        return to_parsed(j, now) if j else None
+
+
+def _int(v, lo: int, hi: int) -> int | None:
+    return v if isinstance(v, int) and lo <= v <= hi else None
+
+
+def to_parsed(j: dict, now: datetime) -> Parsed:
+    """Проверка ответа LLM и расчёт дат кодом. Непригодный ответ → none."""
+    from .replies import relative_day
+    intent = j.get("intent")
+    if intent in ("alarm_set", "reminder_set"):
+        delay = _int(j.get("delay_seconds"), 1, 7 * 86400)
+        if delay:
+            h, m, day = relative_day(now, delay)
+        else:
+            h, m = _int(j.get("hour"), 0, 23), _int(j.get("minute") or 0, 0, 59)
+            if h is None or m is None:
+                return Parsed("none", {"reason": f"{intent}_no_time"})
+            day = j.get("day") if j.get("day") in ("today", "tomorrow", "after_tomorrow") else \
+                day_for(h, m, [], now)
+        slots = {"hour": h, "minute": m, "day": day}
+        if intent == "reminder_set":
+            slots["text"] = (j.get("text") or "").strip()
+        return Parsed(intent, slots)
+    if intent == "timer_set":
+        s = _int(j.get("seconds"), 1, 24 * 3600)
+        return Parsed("timer_set", {"seconds": s}) if s else Parsed("none", {"reason": "timer_no_duration"})
+    if intent == "weather":
+        when = j.get("when") if j.get("when") in ("now", "today", "tomorrow", "after_tomorrow") else "today"
+        return Parsed("weather", {"when": when, "city": (j.get("city") or None)})
+    if intent == "music_play":
+        return Parsed("music_play", {"query": j.get("query") or ""})
+    if intent == "answer" and (j.get("answer") or "").strip():
+        return Parsed("answer", {"answer": j["answer"].strip()})
+    return Parsed("none")

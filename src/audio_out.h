@@ -2,13 +2,23 @@
 
 #include <Arduino.h>
 
-// Два MAX98357 на I2S1. Пока синтезирует звуковые сигналы
-// (TTS/WAV-файлы можно добавить позже).
+// Два MAX98357 на I2S1: звуковые сигналы (тоны) и голосовые фрагменты из
+// LittleFS (PCM 16 кГц моно, tools/build_voice.py). Всё ставится в одну
+// очередь и играется по порядку отдельной задачей.
 namespace AudioOut {
 bool begin();
 
 // Поставить тон в очередь (freqHz = 0 — пауза). Не блокирует.
 void tone(uint16_t freqHz, uint16_t ms);
+
+// Поставить в очередь PCM-файл из LittleFS. false, если очередь полна.
+bool playFile(const char *path);
+
+// Прервать текущий звук и очистить очередь
+void stop();
+
+// Громкость 1…VOLUME_STEPS (сохраняет Settings, здесь только применяется)
+void setVolume(int step);
 
 // Готовые сигналы
 void playStartup();
