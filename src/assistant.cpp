@@ -49,24 +49,31 @@ bool phraseActive() { return s_phraseGen && s_phraseGen == Backend::generation()
 void handle(const DetectionEvent &ev, uint32_t now) {
   const char *src = ev.simulated ? " (serial)" : "";
 
-  // Не реагируем на собственные сигналы колонки
-  if (!ev.simulated && AudioOut::isBusy()) {
+  const bool isWake = strcmp(ev.label, WAKE_LABEL) == 0;
+
+  // Не реагируем на собственные сигналы колонки. Кроме wake word во время
+  // звонка: звонок играет почти без пауз, и иначе его не остановить
+  if (!ev.simulated && AudioOut::isBusy() && !(isWake && Alarms::ringing())) {
     Console::printf("[ASR] '%s' %.2f проигнорировано: играет звук\n", ev.label, ev.confidence);
     return;
   }
 
-  const bool isWake = strcmp(ev.label, WAKE_LABEL) == 0;
+  // Wake word во время звонка (в любом состоянии): звонок замолкает, колонка
+  // ждёт «стоп», «отбой» или «отложи» — их пока распознаёт только сервер.
+  // Если ничего не сказать, звонок выключится вместе с окном ожидания.
+  if (isWake && Alarms::ringing()) {
+    Console::printf("[ASR] wake word во время звонка → пауза, жду «стоп» или «отложи»\n");
+    if (phraseActive()) Backend::cancel();
+    Alarms::hold();
+    AudioOut::stop();
+    AudioOut::playWake();
+    enterListening(now);
+    startPhrase();
+    return;
+  }
 
   if (s_state == State::WaitWake) {
     if (isWake) {
-      if (Alarms::ringing()) {
-        // Звонок замолкает, колонка ждёт «стоп» или «отложи»
-        Console::printf("[ASR] wake word во время звонка → пауза, жду «стоп» или «отложи»\n");
-        Alarms::hold();
-        AudioOut::playWake();
-        enterListening(now);
-        return;
-      }
       Console::printf("[ASR] wake word '%s' %.2f%s → слушаю команду %d с\n", ev.label, ev.confidence, src,
                       LISTEN_WINDOW_MS / 1000);
       AudioOut::playWake();
@@ -154,6 +161,18 @@ bool apply(const Backend::Result &r) {
       else Voice::say("no_alarm");
       return false;
     }
+    return true;
+  }
+  if (!strcmp(i, "alarm_snooze")) {
+    if (!Alarms::snooze()) {
+      Voice::say("no_alarm_ringing");
+      return false;
+    }
+    return true;
+  }
+  // «Стоп», «Отбой», «Выключи» во время звонка — выключить его
+  if (!strcmp(i, "bye") && Alarms::ringing()) {
+    Alarms::stopRinging();
     return true;
   }
   if (!strcmp(i, "alarm_list")) {

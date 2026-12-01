@@ -28,10 +28,10 @@ QueueHandle_t s_queue = nullptr;
 std::atomic<int> s_pending{0};
 std::atomic<uint32_t> s_quietAt{0};
 std::atomic<bool> s_abort{false};
-// Амплитуда тона 0…1 (из шага громкости). Не std::atomic<float>: в этой
+// Общий множитель громкости 0…1 (из шага, см. VOLUME_CURVE). Не std::atomic<float>: в этой
 // сборке он отдавал неверное значение и колонка молчала, хотя данные на DIN
 // шли. Запись выровненного 32-битного float на Xtensa и так атомарна.
-volatile float s_amp = 0.25f;
+volatile float s_gain = 0.59f;
 
 void writeStereo(int16_t *buf, size_t frames) {
   size_t written = 0;
@@ -42,7 +42,7 @@ void writeTone(const Item &t) {
   static int16_t buf[CHUNK * 2];
   const size_t total = (size_t)SPK_SAMPLE_RATE * t.ms / 1000;
   const size_t fade = SPK_SAMPLE_RATE * 5 / 1000;  // 5 мс, чтобы не щёлкало
-  const float amp = 32767.0f * s_amp;
+  const float amp = 32767.0f * s_gain * TONE_LEVEL;
   const float inc = 2.0f * PI * t.freq / SPK_SAMPLE_RATE;
   float phase = 0.0f;
 
@@ -73,7 +73,7 @@ void writeFile(const Item &it) {
     Console::printf("[SPK] нет файла %s (загрузите голос: pio run -t uploadfs)\n", it.path);
     return;
   }
-  const float gain = min(1.0f, s_amp * VOICE_GAIN);
+  const float gain = s_gain;
   while (!s_abort) {
     const int got = f.read(reinterpret_cast<uint8_t *>(mono), sizeof(mono));
     if (got <= 0) break;
@@ -90,7 +90,7 @@ void writeFile(const Item &it) {
 
 void writeBuffer(const Item &it) {
   static int16_t buf[CHUNK * 2];
-  const float gain = min(1.0f, s_amp * VOICE_GAIN);
+  const float gain = s_gain;
   for (uint32_t i = 0; i < it.samples && !s_abort;) {
     const size_t n = min<size_t>(CHUNK, it.samples - i);
     for (size_t k = 0; k < n; k++) {
@@ -208,7 +208,7 @@ void AudioOut::stop() {
 
 void AudioOut::setVolume(int step) {
   const float k = (float)constrain(step, 1, VOLUME_STEPS) / VOLUME_STEPS;
-  s_amp = VOLUME_MAX_AMP * k * k;
+  s_gain = powf(k, VOLUME_CURVE);
 }
 
 bool AudioOut::isBusy() {

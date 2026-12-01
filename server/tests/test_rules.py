@@ -342,3 +342,19 @@ def test_settings_need_key(monkeypatch):
     assert c.get("/settings").status_code == 200  # страница без данных
     assert c.get("/v1/settings").status_code == 401
     assert c.post("/v1/settings", json={"city": "X"}).status_code == 401
+
+
+@pytest.mark.parametrize("text, intent", [
+    ("отложи", "alarm_snooze"),
+    ("отложи будильник", "alarm_snooze"),
+    ("выключи", "bye"),
+    ("замолчи", "bye"),
+    ("стоп", "bye"),
+])
+def test_ringing_controls(text, intent):
+    assert p(text)[0] == intent
+
+
+def test_stop_words_not_bye_with_object():
+    assert p("выключи будильник")[0] == "alarm_cancel"
+    assert p("выключи свет") is None or p("выключи свет")[0] != "bye"

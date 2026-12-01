@@ -154,7 +154,7 @@ void Alarms::update(uint32_t nowMs) {
   }
   if (!s_held && (int32_t)(nowMs - s_nextPattern) >= 0 && !AudioOut::isBusy()) {
     playPattern();
-    s_nextPattern = nowMs + 3000;
+    s_nextPattern = nowMs + ALARM_PERIOD_MS;
   }
 }
 
