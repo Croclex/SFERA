@@ -154,5 +154,12 @@ void Led::update(uint32_t now) {
     case Mode::Recording:
       setRgb(scale(255), 0, 0);
       break;
+    case Mode::Setup: {
+      const uint32_t p = now % 3000;
+      const uint32_t tri = p < 1500 ? p : 3000 - p;  // 0..1500
+      const uint8_t v = (uint8_t)(40 + tri * (scale(255) - 40) / 1500);
+      setRgb(v, v * 2 / 5, 0);
+      break;
+    }
   }
 }

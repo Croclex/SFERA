@@ -19,6 +19,7 @@
 #include "log.h"
 #include "server_link.h"
 #include "settings.h"
+#include "setup_portal.h"
 #include "version.h"
 #include "voice.h"
 #include "wall_clock.h"
@@ -141,7 +142,8 @@ static void printHelp() {
       "  alarm         — будильники и таймер\n"
       "  alarm ЧЧ:ММ   — поставить будильник (ближайшее такое время)\n"
       "  alarm del ЧЧ:ММ | clear | stop — удалить / удалить все / выключить звонок\n"
-      "  timer <сек>   — таймер, timer off — отменить\n");
+      "  timer <сек>   — таймер, timer off — отменить\n"
+      "  setup         — точка доступа для настройки с телефона, setup off — выключить\n");
 }
 
 static void showLevel() {
@@ -319,6 +321,8 @@ static void handleLine(char *line) {
   else if (!strcmp(line, "ask") && arg && *arg) handleAsk(arg);
   else if (!strcmp(line, "alarm")) handleAlarm(arg);
   else if (!strcmp(line, "timer")) handleTimer(arg);
+  else if (!strcmp(line, "setup") && arg && !strcmp(arg, "off")) Portal::stop();
+  else if (!strcmp(line, "setup")) Portal::start("по команде");
   else if (*line) Console::printf("Неизвестная команда '%s'. Введите help\n", line);
 }
 
@@ -381,6 +385,7 @@ void setup() {
   WallClock::begin();
   Backend::begin();
   Alarms::begin();
+  Portal::begin();
 
   printInfo();
   printHelp();
@@ -400,6 +405,7 @@ void loop() {
   pollSerial();
   WallClock::update(now);
   Alarms::update(now);
+  Portal::update(now);
   Assistant::update(now);  // светодиод обновляет своя задача (led.cpp)
   delay(5);
 }

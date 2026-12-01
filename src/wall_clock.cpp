@@ -7,6 +7,7 @@
 #include "config.h"
 #include "log.h"
 #include "settings.h"
+#include "setup_portal.h"
 
 namespace {
 // Время до 2024 года — часы не установлены (после включения они идут с 1970)
@@ -20,6 +21,7 @@ volatile bool s_synced = false;
 // Уже напечатанные причины отключения (wifi_err_reason_t, бит на причину):
 // при каждой попытке их не повторяем, сбрасываются после подключения
 uint32_t s_shownReasons[8] = {};
+volatile uint8_t s_lastReason = 0;
 
 void onSync(struct timeval *) { s_synced = true; }
 
@@ -44,6 +46,7 @@ const char *reasonText(uint8_t r) {
 
 void onDisconnected(arduino_event_id_t, arduino_event_info_t info) {
   const uint8_t r = info.wifi_sta_disconnected.reason;
+  s_lastReason = r;
   if (!(s_shownReasons[r >> 5] & (1u << (r & 31)))) {
     s_shownReasons[r >> 5] |= 1u << (r & 31);
     Console::printf("[NET] не подключилась (%u): %s\n", r, reasonText(r));
@@ -59,13 +62,17 @@ void connect() {
   const String ssid = Settings::wifiSsid();
   s_haveCreds = !ssid.isEmpty();
   if (!s_haveCreds) {
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
+    if (!Portal::active()) {  // точку доступа для настройки не выключаем
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+    }
     return;
   }
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(Portal::active() ? WIFI_AP_STA : WIFI_STA);
   WiFi.setHostname("sfera");
-  WiFi.setAutoReconnect(true);
+  // Пока открыта точка доступа, без автопереподключения: поиск своей сети
+  // перебирает каналы, и телефон теряет связь со страницей настройки
+  WiFi.setAutoReconnect(!Portal::active());
   // Без энергосбережения радио: с ним (по умолчанию) каждый пакет ждёт
   // пробуждения модема — задержка 0,5–0,8 с на запрос и загрузка ответа
   // сервера 20–50 КБ/с. Колонка питается от сети, экономить незачем.
@@ -119,7 +126,9 @@ void WallClock::update(uint32_t now) {
   }
   // Автопереподключение ESP-IDF иногда сдаётся (сеть долго недоступна):
   // начинаем заново раз в WIFI_RETRY_MS
-  if (!connected && now - s_lastAttempt > WIFI_RETRY_MS) connect();
+  // Пока к точке доступа кто-то подключён, не мешаем ему повторными попытками
+  if (!connected && now - s_lastAttempt > WIFI_RETRY_MS && !(Portal::active() && WiFi.softAPgetStationNum() > 0))
+    connect();
 }
 
 bool WallClock::now(tm &t) {
@@ -181,6 +190,12 @@ bool WallClock::setManual(int year, int mon, int day, int hour, int min) {
   timeval tv = {ts, 0};
   settimeofday(&tv, nullptr);
   return true;
+}
+
+const char *WallClock::lastError() {
+  if (WiFi.status() == WL_CONNECTED) return "";
+  if (!s_lastReason) return "подключаюсь";
+  return reasonText(s_lastReason);
 }
 
 void WallClock::printStatus() {
