@@ -109,6 +109,13 @@ void handle(const DetectionEvent &ev, uint32_t now) {
   Console::printf("[CMD] «%s» (%s %.2f)%s\n", cmd->phrase, cmd->label, ev.confidence, src);
   AudioOut::playOk();
   const uint32_t busyMs = cmd->run();  // мигания команды начнутся после вспышки
+  // «Стоп», «Хватит», «Отбой» — прервать звук и закончить разговор
+  if (!strcmp(cmd->label, "stop")) {
+    Console::printf("[ASR] конец разговора → жду wake word\n");
+    AudioOut::playTimeout();
+    enterWaitWake();
+    return;
+  }
   enterListening(millis(), flashMs + busyMs);
   // Следующая фраза — тоже на сервер, если команда сама не ждёт от него
   // ответа (погода): новый запрос отменил бы её
@@ -202,6 +209,13 @@ void handleResult(Backend::Result &r, uint32_t now) {
     AudioOut::playBuffer(r.pcm, r.samples);
   } else {
     free(r.pcm);
+  }
+
+  // «Отбой», «всё, спасибо» — прощание и конец разговора: больше не слушаем
+  if (!strcmp(r.intent, "bye")) {
+    Console::printf("[ASR] конец разговора → жду wake word\n");
+    enterWaitWake();
+    return;
   }
 
   // Продолжение разговора: после ответа колонка снова слушает (светодиод

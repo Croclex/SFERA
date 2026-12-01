@@ -201,3 +201,22 @@ def test_json_ends_with_newline():
     from sfera_server.app import JsonLine
     body = JsonLine({"ok": True}).body
     assert body.endswith(b"\n") and body.count(b"\n") == 1
+
+
+@pytest.mark.parametrize("text, bye", [
+    ("Отбой.", True), ("Хватит", True), ("Стоп", True), ("Всё, спасибо!", True), ("Спасибо", True),
+    ("Спасибо, больше ничего не надо", True), ("До свидания, Сфера", True), ("Пока!", True),
+    ("На этом всё", True),
+    ("стоп таймер", False), ("пока не ставь будильник", False), ("отмени будильник", False),
+    ("спасибо, а какая погода завтра", False),
+])
+def test_bye(text, bye):
+    r = parse(text, NOW)
+    assert (r is not None and r.intent == "bye") == bye
+
+
+def test_bye_reply():
+    from sfera_server.replies import build
+    from sfera_server.rules import Parsed
+    assert build(Parsed("bye", {"thanks": False}), NOW, "Тбилиси") == "Хорошо, до связи!"
+    assert build(Parsed("bye", {"thanks": True}), NOW, "Тбилиси") == "Пожалуйста! Обращайтесь."
