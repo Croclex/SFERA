@@ -13,6 +13,7 @@
 #include "ca_certs.h"
 #include "config.h"
 #include "log.h"
+#include "mulaw.h"
 #include "settings.h"
 
 namespace {
@@ -180,55 +181,146 @@ size_t readExact(NetworkClient *s, uint8_t *dst, size_t n) {
   return got;
 }
 
-// Одно соединение на запрос: JSON ответа и голос ответа идут по нему же
-// (keep-alive), чтобы не делать второе TLS-рукопожатие (~1 с на ESP32).
+// Соединения с сервером живут между запросами (keep-alive): через интернет
+// новое TLS-рукопожатие стоит ~2,5 с. У каждого адреса свой HTTPClient:
+// при смене адреса HTTPClient рвёт соединение. Соединений два — обычное и
+// TLS (slot 0/1); bound[] — к какому адресу каждое подключено.
+// HTTPClient::begin() не сбрасывает заголовки прошлого запроса (в том числе
+// Content-Length) — это делает только end(), а он заодно может закрыть
+// соединение. Без сброса GET после POST уходит с длиной тела, которого нет,
+// и сервер ждёт его до таймаута — из-за этого раньше и не работал keep-alive.
+struct Http : HTTPClient {
+  void reset() { clear(); }
+};
+
 struct Session {
   NetworkClient plain;
   NetworkClientSecure secure;
-  HTTPClient http;
+  Http hc[2];                     // по адресу: LOCAL, REMOTE
+  String bound[2];                // slot → адрес, к которому подключено
+  uint32_t lastUse[2] = {0, 0};   // slot → когда закончился последний обмен
   Endpoints ep;
-  int target = -1;  // по какому адресу соединились
+  int target = -1;  // по какому адресу пришёл ответ
+  int cur = LOCAL;  // адрес текущего запроса
+  bool reused = false;  // текущий запрос пошёл по уже открытому соединению
   uint32_t inlineMs = 0;  // чтение голоса, пришедшего в том же ответе
+  uint32_t sentBytes = 0, gotBytes = 0;  // тело запроса и голос ответа по сети
+  bool mulawUp = false, mulawDown = false;  // в каком виде они шли
+  String mulawOk[2];  // адрес, который уже ответил голосом в µ-law (новый сервер)
 
   Session() {
     secure.setCACert(kServerRootCA);
     secure.setHandshakeTimeout(15);
-    http.setReuse(true);
-    static const char *kHeaders[] = {"X-Sfera-Json-Length"};
-    http.collectHeaders(kHeaders, 1);
+    static const char *kHeaders[] = {"X-Sfera-Json-Length", "X-Sfera-Audio"};
+    for (Http &h : hc) {
+      h.setReuse(true);
+      h.collectHeaders(kHeaders, 2);
+    }
   }
 
-  bool begin(const String &url) {
-    const bool tls = url.startsWith("https://");
-    NetworkClient &c = tls ? static_cast<NetworkClient &>(secure) : plain;
-    // Сервер закрыл соединение — сбросить TLS-контекст: иначе повторное
-    // подключение того же NetworkClientSecure виснет до таймаута чтения
-    if (!c.connected()) c.stop();
-    if (!http.begin(c, url)) return false;
+  static bool isTls(const String &base) { return base.startsWith("https://"); }
+  int slot(int t) const { return isTls(ep.base[t]) ? 1 : 0; }
+  NetworkClient &client(int t) { return slot(t) ? static_cast<NetworkClient &>(secure) : plain; }
+  HTTPClient &http() { return hc[cur]; }
+  static uint32_t keepMs(int s) { return s ? SERVER_KEEPALIVE_TLS_MS : SERVER_KEEPALIVE_MS; }
+
+  // Открытое соединение к адресу t, которое ещё можно использовать
+  bool ready(int t) {
+    const int s = slot(t);
+    return bound[s].length() && bound[s] == ep.base[t] && millis() - lastUse[s] < keepMs(s) &&
+           client(t).connected();
+  }
+
+  bool begin(int t, const String &path) {
+    cur = t;
+    const int s = slot(t);
+    NetworkClient &c = client(t);
+    hc[t].reset();
+    reused = ready(t);
+    // Сервер закрыл соединение или оно к другому адресу — сбросить TLS-контекст:
+    // иначе повторное подключение того же NetworkClientSecure виснет
+    if (!reused) c.stop();
+    bound[s] = ep.base[t];
+    if (!hc[t].begin(c, ep.base[t] + path)) return false;
     // Дома сервер рядом: долго ждать подключения незачем, лучше сразу
     // попробовать адрес через интернет
-    http.setConnectTimeout(tls ? 8000 : 1500);
-    if (ep.key.length()) http.addHeader("X-Sfera-Key", ep.key);
+    hc[t].setConnectTimeout(s ? 8000 : 1500);
+    if (ep.key.length()) hc[t].addHeader("X-Sfera-Key", ep.key);
     return true;
   }
 
-  void close() {
-    http.end();
-    plain.stop();
-    secure.stop();
+  // Ответ прочитан целиком — соединение остаётся для следующего запроса
+  void done() {
+    hc[cur].end();
+    lastUse[slot(cur)] = millis();
+  }
+
+  void drop(int t) {
+    hc[t].end();
+    const int s = slot(t);
+    (s ? static_cast<NetworkClient &>(secure) : plain).stop();
+    bound[s] = "";
+  }
+
+  // Простаивающее соединение закрыть: сервер всё равно закроет его сам, а
+  // TLS держит ~40 КБ памяти
+  void expire() {
+    for (int s : {0, 1}) {
+      if (bound[s].length() && millis() - lastUse[s] >= keepMs(s)) {
+        (s ? static_cast<NetworkClient &>(secure) : plain).stop();
+        bound[s] = "";
+      }
+    }
   }
 };
 
+// --- Подключение заранее ---------------------------------------------------------
+// Пока человек говорит фразу, TLS-соединение устанавливается в отдельной
+// задаче — к концу фразы оно уже готово, и запрос уходит сразу.
+struct Warm {
+  Session *ss = nullptr;
+  String host;
+  uint16_t port = 443;
+  SemaphoreHandle_t done = nullptr;
+  bool running = false;
+  bool ok = false;
+  uint32_t t0 = 0, ms = 0;
+} s_warm;
+
+void warmTask(void *) {
+  s_warm.ok = s_warm.ss->secure.connect(s_warm.host.c_str(), s_warm.port, 8000);
+  s_warm.ms = millis() - s_warm.t0;
+  xSemaphoreGive(s_warm.done);
+  vTaskDelete(nullptr);
+}
+
+// «https://host[:port][/…]» → host, port
+bool hostPort(const String &base, String &host, uint16_t &port) {
+  const int p = base.indexOf("://");
+  if (p < 0) return false;
+  host = base.substring(p + 3);
+  const int slash = host.indexOf('/');
+  if (slash >= 0) host.remove(slash);
+  port = Session::isTls(base) ? 443 : 80;
+  const int colon = host.lastIndexOf(':');
+  if (colon > 0) {
+    port = host.substring(colon + 1).toInt();
+    host.remove(colon);
+  }
+  return host.length() && port;
+}
+
 // Ответ с голосом внутри (X-Sfera-Inline): строка JSON, \n, PCM
 bool readInline(Session &ss, String &resp, Result &r) {
-  const int jsonLen = ss.http.header("X-Sfera-Json-Length").toInt();
-  const int total = ss.http.getSize();
-  const int pcmLen = total - jsonLen;
-  if (jsonLen <= 0 || jsonLen > 8192 || pcmLen < 0 || pcmLen > SERVER_MAX_REPLY_S * AUDIO_SAMPLE_RATE * 2) {
+  const int jsonLen = ss.http().header("X-Sfera-Json-Length").toInt();
+  const int total = ss.http().getSize();
+  const int pcmLen = total - jsonLen;  // байт голоса: 2 на отсчёт, в µ-law — 1
+  const int bps = ss.mulawDown ? 1 : 2;
+  if (jsonLen <= 0 || jsonLen > 8192 || pcmLen < 0 || pcmLen > SERVER_MAX_REPLY_S * AUDIO_SAMPLE_RATE * bps) {
     snprintf(r.error, sizeof(r.error), "ответ сервера: JSON %d из %d байт", jsonLen, total);
     return false;
   }
-  NetworkClient *s = ss.http.getStreamPtr();
+  NetworkClient *s = ss.http().getStreamPtr();
   std::unique_ptr<char[]> head(new char[jsonLen + 1]);
   if (readExact(s, reinterpret_cast<uint8_t *>(head.get()), jsonLen) != (size_t)jsonLen) {
     fail(r, "ответ сервера оборвался");
@@ -238,19 +330,23 @@ bool readInline(Session &ss, String &resp, Result &r) {
   resp = head.get();
   if (pcmLen < 2) return true;
   const uint32_t t0 = millis();
-  auto *pcm = static_cast<uint8_t *>(ps_malloc(pcmLen));
+  // µ-law читается во вторую половину буфера и раскодируется на месте
+  const size_t off = ss.mulawDown ? pcmLen : 0;
+  auto *pcm = static_cast<uint8_t *>(ps_malloc(pcmLen * (ss.mulawDown ? 2 : 1)));
   if (!pcm) {
     fail(r, "нет памяти под голос ответа");
     return false;
   }
-  const size_t got = readExact(s, pcm, pcmLen);
+  const size_t got = readExact(s, pcm + off, pcmLen);
   if (got < 2) {
     free(pcm);
     fail(r, "голос ответа не загрузился");
     return false;
   }
+  if (ss.mulawDown) Mulaw::decodeInPlace(pcm, off, got);
   r.pcm = reinterpret_cast<int16_t *>(pcm);
-  r.samples = got / 2;
+  r.samples = ss.mulawDown ? got : got / 2;
+  ss.gotBytes = got;
   ss.inlineMs = millis() - t0;
   return true;
 }
@@ -270,8 +366,11 @@ void order(const Endpoints &ep, int out[2], int &n) {
   }
 }
 
+// audio — тело запроса это фраза (PCM 16 бит): через интернет она уходит в
+// µ-law, если сервер по этому адресу его уже понимает
 bool post(Session &ss, const char *path, const char *ctype, const uint8_t *data, size_t len, String &resp,
-          Result &r) {
+          Result &r, bool audio = false) {
+  std::unique_ptr<uint8_t, void (*)(void *)> mulawBody(nullptr, free);
   int targets[2], n;
   order(ss.ep, targets, n);
   if (!n) {
@@ -280,28 +379,58 @@ bool post(Session &ss, const char *path, const char *ctype, const uint8_t *data,
   }
   for (int i = 0; i < n; i++) {
     const int t = targets[i];
-    if (!ss.begin(ss.ep.base[t] + path)) {
-      fail(r, "неверный адрес сервера");
-      continue;
+    int code = 0;
+    // µ-law — только через интернет: дома сеть быстрая, а 16 бит точнее.
+    // Голос ответа просим в µ-law всегда (старый сервер заголовок не знает и
+    // пришлёт PCM), а фразу шлём в µ-law, только когда сервер уже ответил в нём.
+    const bool tls = ss.slot(t) == 1;
+    ss.mulawUp = audio && tls && ss.mulawOk[t] == ss.ep.base[t];
+    if (ss.mulawUp && !mulawBody) {
+      mulawBody.reset(static_cast<uint8_t *>(ps_malloc(len / 2)));
+      if (mulawBody) Mulaw::encode(reinterpret_cast<const int16_t *>(data), mulawBody.get(), len / 2);
+      else ss.mulawUp = false;
     }
-    ss.http.setTimeout(SERVER_TIMEOUT_MS);
-    ss.http.addHeader("Content-Type", ctype);
-    // Голос — в том же ответе: без второго запроса (через интернет это
-    // лишнее TLS-рукопожатие, ~2,5 с). Старый сервер заголовок не знает и
-    // отвечает как раньше — тогда голос скачивается отдельно.
-    ss.http.addHeader("X-Sfera-Inline", "1");
-    const int code = ss.http.POST(const_cast<uint8_t *>(data), len);
+    const uint8_t *body = ss.mulawUp ? mulawBody.get() : data;
+    const size_t bodyLen = ss.mulawUp ? len / 2 : len;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      if (!ss.begin(t, path)) {
+        code = HTTPC_ERROR_CONNECTION_REFUSED;
+        break;
+      }
+      ss.http().setTimeout(SERVER_TIMEOUT_MS);
+      ss.http().addHeader("Content-Type", ss.mulawUp ? "audio/basic" : ctype);
+      // Голос — в том же ответе: без второго запроса (через интернет это
+      // лишнее TLS-рукопожатие, ~2,5 с). Старый сервер заголовок не знает и
+      // отвечает как раньше — тогда голос скачивается отдельно.
+      ss.http().addHeader("X-Sfera-Inline", "1");
+      if (tls) ss.http().addHeader("X-Sfera-Accept-Audio", "mulaw");
+      const uint32_t sent = millis();
+      code = ss.http().POST(const_cast<uint8_t *>(body), bodyLen);
+      // Открытое соединение сервер мог как раз закрыть по простою: запрос до
+      // него не дошёл (ошибка сразу, а не после ожидания) — повторить по новому
+      const bool lost = code == HTTPC_ERROR_SEND_HEADER_FAILED || code == HTTPC_ERROR_SEND_PAYLOAD_FAILED ||
+                        code == HTTPC_ERROR_NOT_CONNECTED || code == HTTPC_ERROR_CONNECTION_LOST;
+      if (attempt == 0 && ss.reused && lost && millis() - sent < 3000) {
+        Console::printf("[SRV] %s: соединение уже закрыто, подключаюсь заново\n", kTargetName[t]);
+        ss.drop(t);
+        continue;
+      }
+      break;
+    }
     if (code == 200) {
       ss.target = t;
+      ss.sentBytes = bodyLen;
       markWorked(t);
-      if (ss.http.hasHeader("X-Sfera-Json-Length")) return readInline(ss, resp, r);
-      resp = ss.http.getString();
+      ss.mulawDown = ss.http().header("X-Sfera-Audio") == "mulaw";
+      if (tls) ss.mulawOk[t] = ss.mulawDown ? ss.ep.base[t] : String();
+      if (ss.http().hasHeader("X-Sfera-Json-Length")) return readInline(ss, resp, r);
+      resp = ss.http().getString();
       return true;
     }
     if (code < 0) snprintf(r.error, sizeof(r.error), "%s: %s", kTargetName[t], HTTPClient::errorToString(code).c_str());
     else if (code == 401) snprintf(r.error, sizeof(r.error), "%s: неверный ключ (server key)", kTargetName[t]);
     else snprintf(r.error, sizeof(r.error), "%s: сервер ответил HTTP %d", kTargetName[t], code);
-    ss.close();
+    ss.drop(t);
     // На другой адрес — только если до этого не подключились вовсе: иначе
     // сервер фразу уже получил
     if (code != HTTPC_ERROR_CONNECTION_REFUSED) return false;
@@ -312,14 +441,11 @@ bool post(Session &ss, const char *path, const char *ctype, const uint8_t *data,
 
 bool download(Session &ss, const char *path, Result &r) {
   if (ss.target < 0) return false;
-  // По HTTPS — новое соединение: повторный запрос по тому же
-  // NetworkClientSecure через Funnel не получает ответа (таймаут чтения),
-  // хотя сервер соединение держит. Дома (HTTP) соединение переиспользуется.
-  if (ss.ep.base[ss.target].startsWith("https://")) ss.close();
-  if (!ss.begin(ss.ep.base[ss.target] + path)) return false;
-  ss.http.setTimeout(10000);
-  const int code = ss.http.GET();
-  const int len = ss.http.getSize();
+  // По тому же соединению, что и запрос (begin() сбрасывает его заголовки)
+  if (!ss.begin(ss.target, path)) return false;
+  ss.http().setTimeout(10000);
+  const int code = ss.http().GET();
+  const int len = ss.http().getSize();
   if (code != 200 || len <= 0 || len > SERVER_MAX_REPLY_S * AUDIO_SAMPLE_RATE * 2) {
     snprintf(r.error, sizeof(r.error), "голос ответа: HTTP %d, %d байт", code, len);
     return false;
@@ -329,7 +455,7 @@ bool download(Session &ss, const char *path, Result &r) {
     fail(r, "нет памяти под голос ответа");
     return false;
   }
-  NetworkClient *s = ss.http.getStreamPtr();
+  NetworkClient *s = ss.http().getStreamPtr();
   size_t got = 0;
   uint32_t last = millis();
   while (got < (size_t)len && millis() - last < 10000) {
@@ -359,24 +485,35 @@ void health(Session &ss) {
   for (int t : {LOCAL, REMOTE}) {
     if (!ss.ep.base[t].length()) continue;
     any = true;
-    const uint32_t t0 = millis();
-    if (!ss.begin(ss.ep.base[t] + "/v1/health")) {
-      Console::printf("[SRV] %s %s: неверный адрес\n", kTargetName[t], ss.ep.base[t].c_str());
-      continue;
-    }
-    ss.http.setTimeout(8000);
-    const int code = ss.http.GET();
-    if (code == 200) {
-      String body = ss.http.getString();
+    // Второй запрос — по тому же соединению: видно, сколько стоит подключение
+    for (int pass = 0; pass < 2; pass++) {
+      const uint32_t t0 = millis();
+      if (!ss.begin(t, "/v1/health")) {
+        Console::printf("[SRV] %s %s: неверный адрес\n", kTargetName[t], ss.ep.base[t].c_str());
+        break;
+      }
+      const bool reused = ss.reused;
+      ss.http().setTimeout(8000);
+      const int code = ss.http().GET();
+      if (code != 200) {
+        Console::printf("[SRV] %s %s не отвечает: %s\n", kTargetName[t], ss.ep.base[t].c_str(),
+                        code < 0 ? HTTPClient::errorToString(code).c_str() : String(code).c_str());
+        ss.drop(t);
+        break;
+      }
+      String body = ss.http().getString();
       body.trim();
-      Console::printf("[SRV] %s %s (%lu мс): %s\n", kTargetName[t], ss.ep.base[t].c_str(),
-                      (unsigned long)(millis() - t0), body.c_str());
-      if (ss.ep.key.length() && body.indexOf("\"city\"") < 0) Console::printf("[SRV]   ключ не подошёл\n");
-    } else {
-      Console::printf("[SRV] %s %s не отвечает: %s\n", kTargetName[t], ss.ep.base[t].c_str(),
-                      code < 0 ? HTTPClient::errorToString(code).c_str() : String(code).c_str());
+      ss.done();
+      const unsigned long ms = millis() - t0;
+      if (pass == 0) {
+        Console::printf("[SRV] %s %s (%lu мс%s): %s\n", kTargetName[t], ss.ep.base[t].c_str(), ms,
+                        reused ? ", открытое соединение" : "", body.c_str());
+        if (ss.ep.key.length() && body.indexOf("\"city\"") < 0) Console::printf("[SRV]   ключ не подошёл\n");
+      } else {
+        Console::printf("[SRV]   повторный запрос: %lu мс (%s)\n", ms,
+                        reused ? "по тому же соединению" : "соединение не сохранилось");
+      }
     }
-    ss.close();
   }
   if (!any) Console::printf("[SRV] сервер не задан: server <IP MiniPC> и/или server remote https://…\n");
   Console::printf("[SRV] ключ доступа: %s; сейчас запросы идут %s\n", ss.ep.key.length() ? "задан" : "не задан",
@@ -389,6 +526,8 @@ struct Timing {
   uint32_t postMs = 0;      // отправка + обработка на сервере + JSON ответа
   uint32_t downloadMs = 0;  // загрузка голоса ответа
   int stt = -1, rules = -1, llm = -1, reply = -1, tts = -1;  // timing_ms сервера
+  bool reused = false;  // запрос пошёл по уже открытому соединению
+  bool mulawUp = false, mulawDown = false;  // фраза / голос ответа в µ-law
 };
 
 bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
@@ -418,7 +557,8 @@ bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   tm.tts = t["tts"] | -1;
   if (r.pcm) {  // голос пришёл в том же ответе
     tm.downloadMs = ss.inlineMs;
-    tm.downBytes = r.samples * 2;
+    tm.downBytes = ss.gotBytes;
+    tm.mulawDown = ss.mulawDown;
     return true;
   }
   const char *audio = doc["audio"] | "";
@@ -438,24 +578,61 @@ void printTiming(const Timing &tm) {
   const int net = max(0, (int)tm.postMs - server);
   auto part = [](int v) { return v < 0 ? String("—") : String(v); };
   Console::printf("[SRV] ответ через %lu мс после фразы:\n", (unsigned long)(tm.postMs + tm.downloadMs));
-  Console::printf("[SRV]   запрос %lu мс: отправка %lu КБ и сеть ~%d мс, сервер %d мс "
+  Console::printf("[SRV]   запрос %lu мс (%s): отправка %lu КБ%s и сеть ~%d мс, сервер %d мс "
                   "(распознавание %s, правила %s, LLM %s, текст %s, голос %s)\n",
-                  (unsigned long)tm.postMs, (unsigned long)(tm.upBytes + 1023) / 1024, net, server,
+                  (unsigned long)tm.postMs, tm.reused ? "открытое соединение" : "новое соединение",
+                  (unsigned long)(tm.upBytes + 1023) / 1024, tm.mulawUp ? " µ-law" : "", net, server,
                   part(tm.stt).c_str(), part(tm.rules).c_str(), part(tm.llm).c_str(), part(tm.reply).c_str(),
                   part(tm.tts).c_str());
   if (tm.downBytes) {
-    Console::printf("[SRV]   голос ответа %lu КБ: %lu мс (%.0f КБ/с)\n", (unsigned long)(tm.downBytes + 1023) / 1024,
-                    (unsigned long)tm.downloadMs, tm.downloadMs ? tm.downBytes / 1.024f / tm.downloadMs : 0.0f);
+    Console::printf("[SRV]   голос ответа %lu КБ%s: %lu мс (%.0f КБ/с)\n", (unsigned long)(tm.downBytes + 1023) / 1024,
+                    tm.mulawDown ? " µ-law" : "", (unsigned long)tm.downloadMs, tm.downloadMs ? tm.downBytes / 1.024f / tm.downloadMs : 0.0f);
   }
 }
 
-void process(const Request &q) {
-  // Соединение (с TLS-контекстом в несколько КБ) — не на стеке задачи
-  static Session *ssp = new Session();
-  Session &ss = *ssp;
+// Подключиться заранее, если запрос пойдёт через интернет, а открытого
+// соединения нет. Пока идёт подключение, Session трогает только warmTask.
+void startWarm(Session &ss) {
+  int targets[2], n;
+  order(ss.ep, targets, n);
+  if (!n) return;
+  const int t = targets[0];
+  if (!Session::isTls(ss.ep.base[t]) || ss.ready(t)) return;
+  if (!hostPort(ss.ep.base[t], s_warm.host, s_warm.port)) return;
+  // Адрес — в HTTPClient до подключения: при смене адреса он рвёт
+  // уже открытое соединение
+  ss.begin(t, "/");
+  if (!s_warm.done) s_warm.done = xSemaphoreCreateBinary();
+  s_warm.ss = &ss;
+  s_warm.ok = false;
+  s_warm.t0 = millis();
+  s_warm.running = xTaskCreatePinnedToCore(warmTask, "tls", 12288, nullptr, 1, nullptr, 0) == pdPASS;
+}
+
+void finishWarm(Session &ss) {
+  if (!s_warm.running) return;
+  xSemaphoreTake(s_warm.done, portMAX_DELAY);
+  s_warm.running = false;
+  if (s_warm.ok) {
+    ss.lastUse[1] = millis();
+    Console::printf("[SRV] соединение через интернет готово заранее (%lu мс)\n", (unsigned long)s_warm.ms);
+  } else {
+    ss.secure.stop();
+    ss.bound[1] = "";
+    Console::printf("[SRV] подключиться заранее не вышло (%lu мс)\n", (unsigned long)s_warm.ms);
+  }
+}
+
+// Соединение (с TLS-контекстом в несколько КБ) — не на стеке задачи
+Session *s_session = nullptr;
+
+void request(const Request &q) {
+  Session &ss = *s_session;
   ss.ep = snapshot();
   ss.target = -1;
   ss.inlineMs = 0;
+  ss.sentBytes = ss.gotBytes = 0;
+  ss.mulawUp = ss.mulawDown = false;
   if (q.type == Type::Health) {
     health(ss);
     return;
@@ -472,11 +649,13 @@ void process(const Request &q) {
     case Type::Listen: {
       int16_t *buf = nullptr;
       size_t from = 0, n = 0;
+      startWarm(ss);  // TLS-рукопожатие — пока человек говорит
       if (capture(q.gen, r, buf, from, n)) {
+        finishWarm(ss);
         t0 = millis();  // время ответа считаем от конца фразы, а не от начала записи
         tm.upBytes = n * sizeof(int16_t);
         ok = post(ss, "/v1/utterance", "application/octet-stream", reinterpret_cast<uint8_t *>(buf + from),
-                  n * sizeof(int16_t), resp, r);
+                  n * sizeof(int16_t), resp, r, true);
       }
       free(buf);
       break;
@@ -493,13 +672,21 @@ void process(const Request &q) {
     }
   }
   tm.postMs = millis() - t0 - ss.inlineMs;  // чтение голоса — отдельной строкой
+  tm.reused = ss.reused;
+  tm.mulawUp = ss.mulawUp;
+  if (ss.sentBytes) tm.upBytes = ss.sentBytes;
   if (ok) ok = parse(ss, resp, r, tm);
   if (!ok) {  // голос мог уже прийти в ответе
     free(r.pcm);
     r.pcm = nullptr;
     r.samples = 0;
   }
-  ss.close();
+  // Ответ не дочитан — в соединении остались его байты, дальше его не
+  // использовать. Неудачный запрос post() уже закрыл сам.
+  if (ss.target >= 0) {
+    if (ok) ss.done();
+    else ss.drop(ss.target);
+  }
   if (stale(q.gen)) {  // отменили, пока шёл запрос
     free(r.pcm);
     return;
@@ -513,10 +700,20 @@ void process(const Request &q) {
   if (xQueueSend(s_results, &r, pdMS_TO_TICKS(1000)) != pdTRUE) free(r.pcm);
 }
 
+void process(const Request &q) {
+  request(q);
+  // Фразы не было, а подключение заранее ещё идёт: результат уже отдан,
+  // теперь дождаться — соединение пригодится следующей фразе
+  finishWarm(*s_session);
+}
+
 void serverTask(void *) {
   static Request q;  // большая структура — не на стеке задачи
   for (;;) {
-    if (xQueueReceive(s_requests, &q, portMAX_DELAY) != pdTRUE) continue;
+    if (xQueueReceive(s_requests, &q, pdMS_TO_TICKS(2000)) != pdTRUE) {
+      s_session->expire();
+      continue;
+    }
     if (stale(q.gen)) continue;
     s_active = true;
     process(q);
@@ -572,6 +769,7 @@ void Backend::begin() {
   store(LOCAL, normalize(Settings::server(), false));
   store(REMOTE, normalize(Settings::serverRemote(), true));
   strlcpy(s_key, Settings::serverKey().c_str(), sizeof(s_key));
+  s_session = new Session();
   // 16 КБ: TLS-рукопожатие (mbedTLS) идёт на стеке этой задачи
   xTaskCreatePinnedToCore(serverTask, "server", 16384, nullptr, 2, nullptr, 1);
 }

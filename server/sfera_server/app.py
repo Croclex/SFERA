@@ -12,7 +12,7 @@ import time
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import __version__, replies, rules, runtime
+from . import __version__, mulaw, replies, rules, runtime
 from .config import CONFIG
 from .rules import Parsed
 
@@ -94,9 +94,21 @@ def _inline(request: Request) -> bool:
     return request.headers.get(INLINE_HEADER) == "1"
 
 
-def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False) -> dict | Response:
+# Голос в µ-law (8 бит вместо 16): колонка просит его через интернет, где
+# скорость TCP у ESP32 упирается в ~33 КБ/с. Фразу в µ-law она шлёт с
+# Content-Type audio/basic — после того как увидела этот заголовок в ответе.
+AUDIO_HEADER = "X-Sfera-Accept-Audio"
+MULAW_TYPE = "audio/basic"
+
+
+def _audio_format(request: Request) -> str:
+    return "mulaw" if _inline(request) and request.headers.get(AUDIO_HEADER) == "mulaw" else "pcm"
+
+
+def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt: str = "pcm") -> dict | Response:
     """Ответ JSON (docs/PROTOCOL.md). С inline — одним телом: строка JSON,
-    перевод строки и сразу PCM голоса; длина JSON со \n — в X-Sfera-Json-Length."""
+    перевод строки и сразу голос (PCM или µ-law — fmt, заголовок X-Sfera-Audio);
+    длина JSON со \n — в X-Sfera-Json-Length."""
     now = CONFIG.now()
     t0 = time.time()
     try:
@@ -122,10 +134,11 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False) -> d
     print(f"[SFERA] «{text}» → {parsed.intent} {out['slots']} «{reply}» {timing}", flush=True)
     if not inline:
         return out
-    out["audio_bytes"] = len(pcm)
+    audio = mulaw.encode(pcm) if fmt == "mulaw" else pcm
+    out["audio_bytes"] = len(audio)
     head = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
-    return Response(head + pcm, media_type="application/octet-stream",
-                    headers={"X-Sfera-Json-Length": str(len(head))})
+    return Response(head + audio, media_type="application/octet-stream",
+                    headers={"X-Sfera-Json-Length": str(len(head)), "X-Sfera-Audio": fmt})
 
 
 def understand(text: str) -> tuple[Parsed, dict]:
@@ -151,19 +164,21 @@ def understand(text: str) -> tuple[Parsed, dict]:
 @app.post("/v1/utterance")
 async def utterance(request: Request):
     pcm = await request.body()
+    if request.headers.get("content-type", "").split(";")[0].strip() == MULAW_TYPE:
+        pcm = mulaw.decode(pcm)
     if len(pcm) < RATE // 5 or len(pcm) % 2:
         raise HTTPException(400, "нужен PCM 16 кГц 16 бит моно")
     if len(pcm) > MAX_UTTERANCE_S * RATE * 2:
         raise HTTPException(413, f"не длиннее {MAX_UTTERANCE_S} с")
     from starlette.concurrency import run_in_threadpool
-    inline = _inline(request)
+    inline, fmt = _inline(request), _audio_format(request)
 
     def work() -> dict:
         t0 = time.time()
         text = _models["stt"].transcribe(pcm)
         stt_ms = int((time.time() - t0) * 1000)
         parsed, timing = understand(text)
-        return _respond(parsed, text, {"stt": stt_ms, **timing}, inline)
+        return _respond(parsed, text, {"stt": stt_ms, **timing}, inline, fmt)
     return await run_in_threadpool(work)
 
 
@@ -172,24 +187,24 @@ def text_endpoint(request: Request, body: dict = Body(...)):
     """Отладка без звука: {"text": "поставь будильник на семь"}."""
     text = str(body.get("text", ""))
     parsed, timing = understand(text)
-    return _respond(parsed, text, timing, _inline(request))
+    return _respond(parsed, text, timing, _inline(request), _audio_format(request))
 
 
 @app.post("/v1/intent")
 def intent(request: Request, body: dict = Body(...)):
     name = body.get("intent")
-    inline = _inline(request)
+    inline = (_inline(request), _audio_format(request))
     if name == "weather":
         when = body.get("when") if body.get("when") in ("now", "today", "tomorrow", "after_tomorrow") else "today"
-        return _respond(Parsed("weather", {"when": when, "city": body.get("city")}), "", {}, inline)
+        return _respond(Parsed("weather", {"when": when, "city": body.get("city")}), "", {}, *inline)
     if name in ("time", "date"):
-        return _respond(Parsed(name), "", {}, inline)
+        return _respond(Parsed(name), "", {}, *inline)
     if name == "timer_left":
-        return _respond(Parsed("timer_left", {"seconds": int(body.get("seconds") or 0)}), "", {}, inline)
+        return _respond(Parsed("timer_left", {"seconds": int(body.get("seconds") or 0)}), "", {}, *inline)
     if name == "alarm_list":
         alarms = [{"hour": int(a["hour"]) % 24, "minute": int(a["minute"]) % 60, "day": a.get("day")}
                   for a in body.get("alarms") or [] if isinstance(a, dict) and "hour" in a and "minute" in a]
-        return _respond(Parsed("alarm_list", {"alarms": alarms}), "", {}, inline)
+        return _respond(Parsed("alarm_list", {"alarms": alarms}), "", {}, *inline)
     raise HTTPException(400, f"неизвестное намерение {name!r}")
 
 
@@ -198,7 +213,7 @@ def say(request: Request, body: dict = Body(...)):
     text = str(body.get("text", "")).strip()
     if not text:
         raise HTTPException(400, "пустой текст")
-    return _respond(Parsed("answer", {"answer": text}), "", {}, _inline(request))
+    return _respond(Parsed("answer", {"answer": text}), "", {}, _inline(request), _audio_format(request))
 
 
 @app.get("/v1/audio/{aid}.pcm")
