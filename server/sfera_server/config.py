@@ -13,6 +13,9 @@ def _env(name: str, default: str) -> str:
 @dataclass(frozen=True)
 class Config:
     tz: str = _env("SFERA_TZ", "Asia/Tbilisi")
+    # Ключ доступа: если задан, каждый запрос должен нести заголовок X-Sfera-Key
+    # (обязательно, когда сервер опубликован в интернет через Tailscale Funnel)
+    key: str = _env("SFERA_KEY", "")
     city: str = _env("SFERA_CITY", "Тбилиси")
     models_dir: str = _env("SFERA_MODELS_DIR", os.path.join(os.path.dirname(__file__), "..", "models"))
     # Распознавание речи (faster-whisper): tiny, base, small, medium, large-v3-turbo

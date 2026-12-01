@@ -35,10 +35,17 @@ struct Result {
 
 void begin();
 
-// Адрес задан и Wi-Fi подключён
+// Хоть один адрес задан и Wi-Fi подключён
 bool ready();
+// Домашний адрес (локальная сеть): «192.168.100.79» → http://192.168.100.79:8765
 String address();
 void setAddress(const String &hostPort);  // пусто — забыть
+// Адрес через интернет (Tailscale Funnel): https://<узел>.<tailnet>.ts.net
+String remote();
+void setRemote(const String &url);  // пусто — забыть
+// Ключ доступа (SFERA_KEY сервера), уходит в заголовке X-Sfera-Key
+bool hasKey();
+void setKey(const String &key);  // пусто — без ключа
 
 // Асинхронные запросы. false — сервер не задан или нет Wi-Fi.
 bool listen();                         // записать фразу до конца речи → /v1/utterance
@@ -56,6 +63,6 @@ uint32_t generation();
 // Готовый ответ. pcm в нём нужно отдать AudioOut::playBuffer или free().
 bool poll(Result &out);
 
-// `server` в мониторе: адрес и /v1/health (блокирует до 3 с)
+// `server` в мониторе: оба адреса и их /v1/health (печатает задача связи)
 void printStatus();
 }  // namespace Backend

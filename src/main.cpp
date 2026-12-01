@@ -101,7 +101,9 @@ static void printInfo() {
   Console::printf("Голос:  %u фрагментов в LittleFS\n", (unsigned)Voice::count());
   Console::printf("Громк.: %d/%d\n", Settings::volume(), VOLUME_STEPS);
   WallClock::printStatus();
-  Console::printf("Сервер: %s\n", Backend::address().isEmpty() ? "не задан (server <IP>)" : Backend::address().c_str());
+  Console::printf("Сервер: дома %s, через интернет %s, ключ %s\n",
+                  Backend::address().isEmpty() ? "не задан" : Backend::address().c_str(),
+                  Backend::remote().isEmpty() ? "не задан" : Backend::remote().c_str(), Backend::hasKey() ? "задан" : "нет");
   Console::printf("Будильников: %u\n", (unsigned)Alarms::count());
   Commands::printAll();
   Console::printf("===========================\n");
@@ -131,8 +133,10 @@ static void printHelp() {
       "  tz <POSIX TZ> — часовой пояс, например tz <+04>-4 (Тбилиси)\n"
       "  vol [1-10]    — громкость\n"
       "  say <id …>    — произнести фрагменты, например: say now h14 m25\n"
-      "  server        — адрес сервера MiniPC и его состояние\n"
-      "  server <IP>[:порт] — задать сервер (порт по умолчанию 8765), server off — забыть\n"
+      "  server        — адреса сервера MiniPC и их состояние\n"
+      "  server <IP>[:порт] — домашний адрес (порт по умолчанию 8765), server off — забыть\n"
+      "  server remote <https://…> — адрес через интернет (Tailscale Funnel), off — забыть\n"
+      "  server key <ключ> — ключ доступа (SFERA_KEY сервера), off — удалить\n"
       "  ask <текст>   — отправить фразу на сервер текстом, как будто её сказали\n"
       "  alarm         — будильники и таймер\n"
       "  alarm ЧЧ:ММ   — поставить будильник (ближайшее такое время)\n"
@@ -215,13 +219,34 @@ static void handleVolume(char *arg) {
   Console::printf("[VOL] громкость %d/%d\n", Settings::volume(), VOLUME_STEPS);
 }
 
+// `server`, `server <IP>`, `server off`, `server remote <https://…>|off`,
+// `server key <ключ>|off`. Ключ в лог не печатается.
 static void handleServer(char *arg) {
   if (arg && !strcmp(arg, "off")) {
     Backend::setAddress("");
-    Console::printf("[SRV] сервер забыт\n");
+    Console::printf("[SRV] домашний адрес забыт\n");
     return;
   }
-  if (arg && *arg) Backend::setAddress(arg);
+  if (arg && !strncmp(arg, "remote", 6) && (arg[6] == ' ' || !arg[6])) {
+    const char *v = arg[6] ? arg + 7 : "";
+    if (!*v) {
+      Console::printf("[SRV] через интернет: %s\n", Backend::remote().isEmpty() ? "не задан" : Backend::remote().c_str());
+      return;
+    }
+    Backend::setRemote(strcmp(v, "off") ? v : "");
+    Console::printf("[SRV] адрес через интернет: %s\n", Backend::remote().isEmpty() ? "забыт" : Backend::remote().c_str());
+    if (Backend::remote().isEmpty()) return;
+  } else if (arg && !strncmp(arg, "key", 3) && (arg[3] == ' ' || !arg[3])) {
+    const char *v = arg[3] ? arg + 4 : "";
+    if (!*v) {
+      Console::printf("[SRV] ключ доступа %s\n", Backend::hasKey() ? "задан" : "не задан");
+      return;
+    }
+    Backend::setKey(strcmp(v, "off") ? v : "");
+    Console::printf("[SRV] ключ доступа %s\n", Backend::hasKey() ? "сохранён" : "удалён");
+  } else if (arg && *arg) {
+    Backend::setAddress(arg);
+  }
   Backend::printStatus();
 }
 

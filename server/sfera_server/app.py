@@ -4,6 +4,7 @@
 """
 
 import hashlib
+import hmac
 import threading
 import time
 
@@ -26,6 +27,22 @@ class JsonLine(JSONResponse):
 
 
 app = FastAPI(title="SFERA server", version=__version__, default_response_class=JsonLine)
+
+
+KEY_HEADER = "X-Sfera-Key"
+
+
+def _authorized(request: Request) -> bool:
+    return not CONFIG.key or hmac.compare_digest(request.headers.get(KEY_HEADER, ""), CONFIG.key)
+
+
+@app.middleware("http")
+async def _check_key(request: Request, call_next):
+    """Без верного ключа — 401. /v1/health отвечает всегда (проверка Docker),
+    но без ключа только ok и версией."""
+    if request.url.path != "/v1/health" and not _authorized(request):
+        return JsonLine({"detail": "нужен ключ доступа (заголовок X-Sfera-Key)"}, status_code=401)
+    return await call_next(request)
 
 
 @app.exception_handler(HTTPException)
@@ -171,7 +188,9 @@ def audio(aid: str) -> Response:
 
 
 @app.get("/v1/health")
-def health() -> dict:
+def health(request: Request) -> dict:
+    if not _authorized(request):
+        return {"ok": bool(_models), "version": __version__}
     llm = _models.get("llm")
     return {"ok": bool(_models), "version": __version__, "stt": CONFIG.stt_model, "llm": bool(llm and llm.available()),
             "tts": CONFIG.tts_speaker, "tz": CONFIG.tz, "city": CONFIG.city}

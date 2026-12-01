@@ -40,6 +40,18 @@ void Settings::setServer(const String &hostPort) {
   else s_prefs.putString("srv", hostPort);
 }
 
+String Settings::serverRemote() { return s_prefs.isKey("srvr") ? s_prefs.getString("srvr") : String(); }
+void Settings::setServerRemote(const String &url) {
+  if (url.isEmpty()) s_prefs.remove("srvr");
+  else s_prefs.putString("srvr", url);
+}
+
+String Settings::serverKey() { return s_prefs.isKey("skey") ? s_prefs.getString("skey") : String(); }
+void Settings::setServerKey(const String &key) {
+  if (key.isEmpty()) s_prefs.remove("skey");
+  else s_prefs.putString("skey", key);
+}
+
 size_t Settings::loadBlob(const char *key, void *buf, size_t size) {
   return s_prefs.isKey(key) ? s_prefs.getBytes(key, buf, size) : 0;
 }

@@ -228,3 +228,21 @@ def test_bye_reply():
 ])
 def test_stop_words_cancel(text, intent):
     assert parse(text, NOW).intent == intent
+
+
+def test_access_key(monkeypatch):
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+
+    import sfera_server.app as app_mod
+    monkeypatch.setattr(app_mod, "CONFIG", replace(app_mod.CONFIG, key="секрет-123".encode().hex()))
+    c = TestClient(app_mod.app)
+    key = app_mod.CONFIG.key
+    assert c.post("/v1/say", json={"text": "привет"}).status_code == 401
+    assert c.post("/v1/say", json={"text": "привет"}, headers={"X-Sfera-Key": "wrong-key"}).status_code == 401
+    assert c.get("/v1/audio/abc.pcm").status_code == 401
+    assert c.get("/v1/audio/abc.pcm", headers={"X-Sfera-Key": key}).status_code == 404  # ключ верный, файла нет
+    h = c.get("/v1/health").json()
+    assert set(h) == {"ok", "version"}  # без ключа — без города и пояса
+    assert "city" in c.get("/v1/health", headers={"X-Sfera-Key": key}).json()

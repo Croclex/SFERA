@@ -6,6 +6,8 @@
   python server/tools/send.py http://localhost:8765 clip.wav --play
   python server/tools/send.py http://localhost:8765 --weather tomorrow
 
+Ключ доступа (SFERA_KEY сервера) — --key или переменная окружения SFERA_KEY.
+
 Только стандартная библиотека Python.
 """
 
@@ -20,14 +22,24 @@ import urllib.request
 import wave
 
 
+KEY = os.environ.get("SFERA_KEY", "")
+
+
+def headers(extra: dict | None = None) -> dict:
+    h = dict(extra or {})
+    if KEY:
+        h["X-Sfera-Key"] = KEY
+    return h
+
+
 def post(url: str, data: bytes, ctype: str) -> dict:
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": ctype}, method="POST")
+    req = urllib.request.Request(url, data=data, headers=headers({"Content-Type": ctype}), method="POST")
     with urllib.request.urlopen(req, timeout=120) as r:
         return json.loads(r.read())
 
 
 def play(base: str, path: str) -> None:
-    with urllib.request.urlopen(base + path, timeout=30) as r:
+    with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers()), timeout=30) as r:
         pcm = r.read()
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
         with wave.open(f, "wb") as w:
@@ -51,7 +63,10 @@ def main() -> None:
     ap.add_argument("--text", help="фраза текстом вместо звука")
     ap.add_argument("--weather", choices=["now", "today", "tomorrow"], help="как локальная команда погоды")
     ap.add_argument("--play", action="store_true", help="проиграть ответ")
+    ap.add_argument("--key", help="ключ доступа (иначе из переменной SFERA_KEY)")
     args = ap.parse_args()
+    global KEY
+    KEY = args.key or KEY
     base = args.server.rstrip("/")
 
     if args.text:

@@ -16,8 +16,12 @@ void setWifi(const String &ssid, const String &pass);  // пустой ssid — 
 String timezone();  // POSIX TZ
 void setTimezone(const String &tz);
 
-String server();  // "192.168.1.10:8765"; пусто — сервер не задан
+String server();  // домашний: "http://192.168.1.10:8765"; пусто — не задан
 void setServer(const String &hostPort);
+String serverRemote();  // через интернет: "https://….ts.net"
+void setServerRemote(const String &url);
+String serverKey();  // ключ доступа к серверу
+void setServerKey(const String &key);
 
 // Будильники — двоичный блок (alarms.cpp)
 size_t loadBlob(const char *key, void *buf, size_t size);

@@ -2,12 +2,14 @@
 
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include <NetworkClientSecure.h>
 #include <WiFi.h>
 
 #include <atomic>
 
 #include "audio_in.h"
 #include "audio_out.h"
+#include "ca_certs.h"
 #include "config.h"
 #include "log.h"
 #include "settings.h"
@@ -17,7 +19,7 @@ namespace {
 using Backend::Kind;
 using Backend::Result;
 
-enum class Type : uint8_t { Listen, Text, Intent, Say };
+enum class Type : uint8_t { Listen, Text, Intent, Say, Health };
 
 struct Request {
   Type type;
@@ -28,20 +30,40 @@ struct Request {
 constexpr size_t FRAME = AUDIO_SAMPLE_RATE / 50;  // 20 мс
 constexpr uint32_t FRAME_MS = 20;
 
+// Два адреса сервера: дома — напрямую по локальной сети (быстрее, работает
+// без интернета), в поездке — через интернет (Tailscale Funnel, HTTPS).
+// Запрос идёт на тот, что сработал последним; если подключиться не удалось —
+// сразу на другой. После удачи через интернет домашний пробуем снова через
+// SERVER_LOCAL_RETRY_MS.
+enum Target : uint8_t { LOCAL = 0, REMOTE = 1 };
+const char *const kTargetName[2] = {"дома", "через интернет"};
+
 QueueHandle_t s_requests = nullptr;
 QueueHandle_t s_results = nullptr;
 SemaphoreHandle_t s_addrMutex = nullptr;
-char s_addr[64] = "";
+char s_base[2][112] = {"", ""};  // "http://192.168.100.79:8765", "https://….ts.net"
+char s_key[72] = "";             // ключ доступа (X-Sfera-Key)
+std::atomic<uint8_t> s_prefer{LOCAL};
+uint32_t s_localRetryAt = 0;
 std::atomic<uint32_t> s_gen{0};
 std::atomic<bool> s_active{false};
 
 bool stale(uint32_t gen) { return gen != s_gen.load(); }
 
-String url(const char *path) {
+// Снимок настроек для одного запроса (меняются из loop())
+struct Endpoints {
+  String base[2];
+  String key;
+};
+
+Endpoints snapshot() {
+  Endpoints e;
   xSemaphoreTake(s_addrMutex, portMAX_DELAY);
-  String u = String("http://") + s_addr + path;
+  e.base[LOCAL] = s_base[LOCAL];
+  e.base[REMOTE] = s_base[REMOTE];
+  e.key = s_key;
   xSemaphoreGive(s_addrMutex);
-  return u;
+  return e;
 }
 
 void fail(Result &r, const char *fmt, const char *arg = "") { snprintf(r.error, sizeof(r.error), fmt, arg); }
@@ -139,48 +161,104 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
 }
 
 // --- HTTP ----------------------------------------------------------------------
-bool post(const char *path, const char *ctype, const uint8_t *data, size_t len, String &resp, Result &r) {
+// Одно соединение на запрос: JSON ответа и голос ответа идут по нему же
+// (keep-alive), чтобы не делать второе TLS-рукопожатие (~1 с на ESP32).
+struct Session {
+  NetworkClient plain;
+  NetworkClientSecure secure;
   HTTPClient http;
-  NetworkClient client;
-  if (!http.begin(client, url(path))) {
-    fail(r, "неверный адрес сервера");
-    return false;
+  Endpoints ep;
+  int target = -1;  // по какому адресу соединились
+
+  Session() {
+    secure.setCACert(kServerRootCA);
+    secure.setHandshakeTimeout(15);
+    http.setReuse(true);
   }
-  http.setConnectTimeout(3000);
-  http.setTimeout(SERVER_TIMEOUT_MS);
-  http.addHeader("Content-Type", ctype);
-  const int code = http.POST(const_cast<uint8_t *>(data), len);
-  if (code != 200) {
-    if (code < 0) fail(r, "сеть: %s", HTTPClient::errorToString(code).c_str());
-    else snprintf(r.error, sizeof(r.error), "сервер ответил HTTP %d", code);
+
+  bool begin(const String &url) {
+    const bool tls = url.startsWith("https://");
+    NetworkClient &c = tls ? static_cast<NetworkClient &>(secure) : plain;
+    if (!http.begin(c, url)) return false;
+    // Дома сервер рядом: долго ждать подключения незачем, лучше сразу
+    // попробовать адрес через интернет
+    http.setConnectTimeout(tls ? 8000 : 1500);
+    if (ep.key.length()) http.addHeader("X-Sfera-Key", ep.key);
+    return true;
+  }
+
+  void close() {
     http.end();
-    return false;
+    plain.stop();
+    secure.stop();
   }
-  resp = http.getString();
-  http.end();
-  return true;
+};
+
+void markWorked(int target) {
+  s_prefer = target;
+  if (target == REMOTE) s_localRetryAt = millis() + SERVER_LOCAL_RETRY_MS;
 }
 
-bool download(const char *path, Result &r) {
-  HTTPClient http;
-  NetworkClient client;
-  if (!http.begin(client, url(path))) return false;
-  http.setConnectTimeout(3000);
-  http.setTimeout(10000);
-  const int code = http.GET();
-  const int len = http.getSize();
+// Порядок адресов для нового запроса
+void order(const Endpoints &ep, int out[2], int &n) {
+  n = 0;
+  int first = s_prefer;
+  if (first == REMOTE && (int32_t)(millis() - s_localRetryAt) >= 0) first = LOCAL;  // пора снова попробовать дом
+  for (int t : {first, 1 - first}) {
+    if (ep.base[t].length()) out[n++] = t;
+  }
+}
+
+bool post(Session &ss, const char *path, const char *ctype, const uint8_t *data, size_t len, String &resp,
+          Result &r) {
+  int targets[2], n;
+  order(ss.ep, targets, n);
+  if (!n) {
+    fail(r, "сервер не задан");
+    return false;
+  }
+  for (int i = 0; i < n; i++) {
+    const int t = targets[i];
+    if (!ss.begin(ss.ep.base[t] + path)) {
+      fail(r, "неверный адрес сервера");
+      continue;
+    }
+    ss.http.setTimeout(SERVER_TIMEOUT_MS);
+    ss.http.addHeader("Content-Type", ctype);
+    const int code = ss.http.POST(const_cast<uint8_t *>(data), len);
+    if (code == 200) {
+      resp = ss.http.getString();
+      ss.target = t;
+      markWorked(t);
+      return true;
+    }
+    if (code < 0) snprintf(r.error, sizeof(r.error), "%s: %s", kTargetName[t], HTTPClient::errorToString(code).c_str());
+    else if (code == 401) snprintf(r.error, sizeof(r.error), "%s: неверный ключ (server key)", kTargetName[t]);
+    else snprintf(r.error, sizeof(r.error), "%s: сервер ответил HTTP %d", kTargetName[t], code);
+    ss.close();
+    // На другой адрес — только если до этого не подключились вовсе: иначе
+    // сервер фразу уже получил
+    if (code != HTTPC_ERROR_CONNECTION_REFUSED) return false;
+    if (i + 1 < n) Console::printf("[SRV] %s — нет связи, пробую %s\n", kTargetName[t], kTargetName[targets[i + 1]]);
+  }
+  return false;
+}
+
+bool download(Session &ss, const char *path, Result &r) {
+  if (ss.target < 0 || !ss.begin(ss.ep.base[ss.target] + path)) return false;
+  ss.http.setTimeout(10000);
+  const int code = ss.http.GET();
+  const int len = ss.http.getSize();
   if (code != 200 || len <= 0 || len > SERVER_MAX_REPLY_S * AUDIO_SAMPLE_RATE * 2) {
     snprintf(r.error, sizeof(r.error), "голос ответа: HTTP %d, %d байт", code, len);
-    http.end();
     return false;
   }
   auto *pcm = static_cast<uint8_t *>(ps_malloc(len));
   if (!pcm) {
     fail(r, "нет памяти под голос ответа");
-    http.end();
     return false;
   }
-  NetworkClient *s = http.getStreamPtr();
+  NetworkClient *s = ss.http.getStreamPtr();
   size_t got = 0;
   uint32_t last = millis();
   while (got < (size_t)len && millis() - last < 10000) {
@@ -194,7 +272,6 @@ bool download(const char *path, Result &r) {
       vTaskDelay(pdMS_TO_TICKS(2));
     }
   }
-  http.end();
   if (got < 2) {
     free(pcm);
     fail(r, "голос ответа не загрузился");
@@ -205,6 +282,36 @@ bool download(const char *path, Result &r) {
   return true;
 }
 
+// `server`: оба адреса и /v1/health каждого
+void health(Session &ss) {
+  bool any = false;
+  for (int t : {LOCAL, REMOTE}) {
+    if (!ss.ep.base[t].length()) continue;
+    any = true;
+    const uint32_t t0 = millis();
+    if (!ss.begin(ss.ep.base[t] + "/v1/health")) {
+      Console::printf("[SRV] %s %s: неверный адрес\n", kTargetName[t], ss.ep.base[t].c_str());
+      continue;
+    }
+    ss.http.setTimeout(8000);
+    const int code = ss.http.GET();
+    if (code == 200) {
+      String body = ss.http.getString();
+      body.trim();
+      Console::printf("[SRV] %s %s (%lu мс): %s\n", kTargetName[t], ss.ep.base[t].c_str(),
+                      (unsigned long)(millis() - t0), body.c_str());
+      if (ss.ep.key.length() && body.indexOf("\"city\"") < 0) Console::printf("[SRV]   ключ не подошёл\n");
+    } else {
+      Console::printf("[SRV] %s %s не отвечает: %s\n", kTargetName[t], ss.ep.base[t].c_str(),
+                      code < 0 ? HTTPClient::errorToString(code).c_str() : String(code).c_str());
+    }
+    ss.close();
+  }
+  if (!any) Console::printf("[SRV] сервер не задан: server <IP MiniPC> и/или server remote https://…\n");
+  Console::printf("[SRV] ключ доступа: %s; сейчас запросы идут %s\n", ss.ep.key.length() ? "задан" : "не задан",
+                  kTargetName[s_prefer.load()]);
+}
+
 // Замеры одного запроса для лога: где уходит время ответа
 struct Timing {
   uint32_t upBytes = 0, downBytes = 0;
@@ -213,7 +320,7 @@ struct Timing {
   int stt = -1, rules = -1, llm = -1, reply = -1, tts = -1;  // timing_ms сервера
 };
 
-bool parse(const String &body, Result &r, Timing &tm) {
+bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   JsonDocument doc;
   if (deserializeJson(doc, body)) {
     fail(r, "сервер прислал не JSON");
@@ -240,7 +347,7 @@ bool parse(const String &body, Result &r, Timing &tm) {
   const char *audio = doc["audio"] | "";
   if (!*audio) return true;
   const uint32_t t0 = millis();
-  if (!download(audio, r)) return false;
+  if (!download(ss, audio, r)) return false;
   tm.downloadMs = millis() - t0;
   tm.downBytes = r.samples * 2;
   return true;
@@ -266,6 +373,15 @@ void printTiming(const Timing &tm) {
 }
 
 void process(const Request &q) {
+  // Соединение (с TLS-контекстом в несколько КБ) — не на стеке задачи
+  static Session *ssp = new Session();
+  Session &ss = *ssp;
+  ss.ep = snapshot();
+  ss.target = -1;
+  if (q.type == Type::Health) {
+    health(ss);
+    return;
+  }
   Result r{};
   r.gen = q.gen;
   r.kind = (q.type == Type::Listen || q.type == Type::Text) ? Kind::Phrase : Kind::Reply;
@@ -281,30 +397,34 @@ void process(const Request &q) {
       if (capture(q.gen, r, buf, from, n)) {
         t0 = millis();  // время ответа считаем от конца фразы, а не от начала записи
         tm.upBytes = n * sizeof(int16_t);
-        ok = post("/v1/utterance", "application/octet-stream", reinterpret_cast<uint8_t *>(buf + from),
+        ok = post(ss, "/v1/utterance", "application/octet-stream", reinterpret_cast<uint8_t *>(buf + from),
                   n * sizeof(int16_t), resp, r);
       }
       free(buf);
       break;
     }
+    case Type::Health:
+      break;
     case Type::Text:
     case Type::Intent:
     case Type::Say: {
       const char *path = q.type == Type::Text ? "/v1/text" : q.type == Type::Intent ? "/v1/intent" : "/v1/say";
       tm.upBytes = strlen(q.body);
-      ok = post(path, "application/json", reinterpret_cast<const uint8_t *>(q.body), strlen(q.body), resp, r);
+      ok = post(ss, path, "application/json", reinterpret_cast<const uint8_t *>(q.body), strlen(q.body), resp, r);
       break;
     }
   }
   tm.postMs = millis() - t0;
-  if (ok) ok = parse(resp, r, tm);
+  if (ok) ok = parse(ss, resp, r, tm);
+  ss.close();
   if (stale(q.gen)) {  // отменили, пока шёл запрос
     free(r.pcm);
     return;
   }
   r.ok = ok;
   if (ok) {
-    Console::printf("[SRV] «%s» → %s «%s»\n", r.text, r.intent, r.reply);
+    Console::printf("[SRV] %s: «%s» → %s «%s»\n", kTargetName[ss.target < 0 ? 0 : ss.target], r.text, r.intent,
+                    r.reply);
     printTiming(tm);
   }
   if (xQueueSend(s_results, &r, pdMS_TO_TICKS(1000)) != pdTRUE) free(r.pcm);
@@ -325,7 +445,8 @@ bool submit(Type type, const char *body) {
   if (!Backend::ready()) return false;
   static Request q;  // вызывается только из loop()
   q.type = type;
-  q.gen = ++s_gen;  // новый запрос отменяет предыдущий
+  // Новый запрос отменяет предыдущий; проверка связи (`server`) — нет
+  q.gen = type == Type::Health ? s_gen.load() : ++s_gen;
   strlcpy(q.body, body ? body : "", sizeof(q.body));
   return xQueueSend(s_requests, &q, 0) == pdTRUE;
 }
@@ -340,32 +461,76 @@ String jsonText(const char *key, const char *value) {
 
 }  // namespace
 
+namespace {
+// «192.168.100.79» → «http://192.168.100.79:8765»; адрес со схемой — как есть
+String normalize(String a, bool remote) {
+  a.trim();
+  while (a.endsWith("/")) a.remove(a.length() - 1);
+  if (a.isEmpty()) return a;
+  if (!a.startsWith("http://") && !a.startsWith("https://")) {
+    a = (remote ? "https://" : "http://") + a;
+    // порт по умолчанию — только для домашнего адреса без порта
+    if (!remote && a.indexOf(':', 7) < 0) a += ":" + String(SERVER_DEFAULT_PORT);
+  }
+  return a;
+}
+
+void store(int target, const String &value) {
+  xSemaphoreTake(s_addrMutex, portMAX_DELAY);
+  strlcpy(s_base[target], value.c_str(), sizeof(s_base[target]));
+  xSemaphoreGive(s_addrMutex);
+}
+}  // namespace
+
 void Backend::begin() {
   s_requests = xQueueCreate(2, sizeof(Request));
   s_results = xQueueCreate(2, sizeof(Result));
   s_addrMutex = xSemaphoreCreateMutex();
-  strlcpy(s_addr, Settings::server().c_str(), sizeof(s_addr));
-  xTaskCreatePinnedToCore(serverTask, "server", 8192, nullptr, 2, nullptr, 1);
+  store(LOCAL, normalize(Settings::server(), false));
+  store(REMOTE, normalize(Settings::serverRemote(), true));
+  strlcpy(s_key, Settings::serverKey().c_str(), sizeof(s_key));
+  // 16 КБ: TLS-рукопожатие (mbedTLS) идёт на стеке этой задачи
+  xTaskCreatePinnedToCore(serverTask, "server", 16384, nullptr, 2, nullptr, 1);
 }
 
-bool Backend::ready() { return s_addr[0] && WiFi.status() == WL_CONNECTED; }
+bool Backend::ready() { return (s_base[LOCAL][0] || s_base[REMOTE][0]) && WiFi.status() == WL_CONNECTED; }
 
 String Backend::address() {
   xSemaphoreTake(s_addrMutex, portMAX_DELAY);
-  String a = s_addr;
+  String a = s_base[LOCAL];
   xSemaphoreGive(s_addrMutex);
   return a;
 }
 
-void Backend::setAddress(const String &hostPort) {
-  String a = hostPort;
-  a.trim();
-  if (a.startsWith("http://")) a.remove(0, 7);
-  while (a.endsWith("/")) a.remove(a.length() - 1);
-  if (!a.isEmpty() && a.indexOf(':') < 0) a += ":" + String(SERVER_DEFAULT_PORT);
-  Settings::setServer(a);
+String Backend::remote() {
   xSemaphoreTake(s_addrMutex, portMAX_DELAY);
-  strlcpy(s_addr, a.c_str(), sizeof(s_addr));
+  String a = s_base[REMOTE];
+  xSemaphoreGive(s_addrMutex);
+  return a;
+}
+
+bool Backend::hasKey() { return s_key[0]; }
+
+void Backend::setAddress(const String &hostPort) {
+  const String a = normalize(hostPort, false);
+  Settings::setServer(a);
+  store(LOCAL, a);
+  s_prefer = LOCAL;
+}
+
+void Backend::setRemote(const String &url) {
+  const String a = normalize(url, true);
+  Settings::setServerRemote(a);
+  store(REMOTE, a);
+  if (a.isEmpty()) s_prefer = LOCAL;
+}
+
+void Backend::setKey(const String &key) {
+  String k = key;
+  k.trim();
+  Settings::setServerKey(k);
+  xSemaphoreTake(s_addrMutex, portMAX_DELAY);
+  strlcpy(s_key, k.c_str(), sizeof(s_key));
   xSemaphoreGive(s_addrMutex);
 }
 
@@ -381,23 +546,9 @@ uint32_t Backend::generation() { return s_gen.load(); }
 bool Backend::poll(Result &out) { return s_results && xQueueReceive(s_results, &out, 0) == pdTRUE; }
 
 void Backend::printStatus() {
-  const String a = address();
-  if (a.isEmpty()) {
-    Console::printf("[SRV] сервер не задан: server <IP MiniPC>[:порт]\n");
-    return;
-  }
   if (WiFi.status() != WL_CONNECTED) {
-    Console::printf("[SRV] %s — нет Wi-Fi\n", a.c_str());
+    Console::printf("[SRV] нет Wi-Fi\n");
     return;
   }
-  HTTPClient http;
-  NetworkClient client;
-  http.begin(client, "http://" + a + "/v1/health");
-  http.setConnectTimeout(3000);
-  http.setTimeout(3000);
-  const int code = http.GET();
-  if (code == 200) Console::printf("[SRV] %s: %s\n", a.c_str(), http.getString().c_str());
-  else Console::printf("[SRV] %s не отвечает: %s\n", a.c_str(),
-                       code < 0 ? HTTPClient::errorToString(code).c_str() : String(code).c_str());
-  http.end();
+  if (!submit(Type::Health, nullptr)) Console::printf("[SRV] сервер не задан: server <IP MiniPC> и/или server remote https://…\n");
 }
