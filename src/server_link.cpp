@@ -6,6 +6,7 @@
 #include <WiFi.h>
 
 #include <atomic>
+#include <memory>
 
 #include "audio_in.h"
 #include "audio_out.h"
@@ -161,6 +162,24 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
 }
 
 // --- HTTP ----------------------------------------------------------------------
+// Ровно n байт из ответа (или меньше, если соединение закрылось / 10 с тишины)
+size_t readExact(NetworkClient *s, uint8_t *dst, size_t n) {
+  size_t got = 0;
+  uint32_t last = millis();
+  while (got < n && millis() - last < 10000) {
+    const int a = s->available();
+    if (a > 0) {
+      got += s->readBytes(dst + got, min((size_t)a, n - got));
+      last = millis();
+    } else if (!s->connected()) {
+      break;
+    } else {
+      vTaskDelay(pdMS_TO_TICKS(2));
+    }
+  }
+  return got;
+}
+
 // Одно соединение на запрос: JSON ответа и голос ответа идут по нему же
 // (keep-alive), чтобы не делать второе TLS-рукопожатие (~1 с на ESP32).
 struct Session {
@@ -169,16 +188,22 @@ struct Session {
   HTTPClient http;
   Endpoints ep;
   int target = -1;  // по какому адресу соединились
+  uint32_t inlineMs = 0;  // чтение голоса, пришедшего в том же ответе
 
   Session() {
     secure.setCACert(kServerRootCA);
     secure.setHandshakeTimeout(15);
     http.setReuse(true);
+    static const char *kHeaders[] = {"X-Sfera-Json-Length"};
+    http.collectHeaders(kHeaders, 1);
   }
 
   bool begin(const String &url) {
     const bool tls = url.startsWith("https://");
     NetworkClient &c = tls ? static_cast<NetworkClient &>(secure) : plain;
+    // Сервер закрыл соединение — сбросить TLS-контекст: иначе повторное
+    // подключение того же NetworkClientSecure виснет до таймаута чтения
+    if (!c.connected()) c.stop();
     if (!http.begin(c, url)) return false;
     // Дома сервер рядом: долго ждать подключения незачем, лучше сразу
     // попробовать адрес через интернет
@@ -193,6 +218,42 @@ struct Session {
     secure.stop();
   }
 };
+
+// Ответ с голосом внутри (X-Sfera-Inline): строка JSON, \n, PCM
+bool readInline(Session &ss, String &resp, Result &r) {
+  const int jsonLen = ss.http.header("X-Sfera-Json-Length").toInt();
+  const int total = ss.http.getSize();
+  const int pcmLen = total - jsonLen;
+  if (jsonLen <= 0 || jsonLen > 8192 || pcmLen < 0 || pcmLen > SERVER_MAX_REPLY_S * AUDIO_SAMPLE_RATE * 2) {
+    snprintf(r.error, sizeof(r.error), "ответ сервера: JSON %d из %d байт", jsonLen, total);
+    return false;
+  }
+  NetworkClient *s = ss.http.getStreamPtr();
+  std::unique_ptr<char[]> head(new char[jsonLen + 1]);
+  if (readExact(s, reinterpret_cast<uint8_t *>(head.get()), jsonLen) != (size_t)jsonLen) {
+    fail(r, "ответ сервера оборвался");
+    return false;
+  }
+  head[jsonLen] = 0;
+  resp = head.get();
+  if (pcmLen < 2) return true;
+  const uint32_t t0 = millis();
+  auto *pcm = static_cast<uint8_t *>(ps_malloc(pcmLen));
+  if (!pcm) {
+    fail(r, "нет памяти под голос ответа");
+    return false;
+  }
+  const size_t got = readExact(s, pcm, pcmLen);
+  if (got < 2) {
+    free(pcm);
+    fail(r, "голос ответа не загрузился");
+    return false;
+  }
+  r.pcm = reinterpret_cast<int16_t *>(pcm);
+  r.samples = got / 2;
+  ss.inlineMs = millis() - t0;
+  return true;
+}
 
 void markWorked(int target) {
   s_prefer = target;
@@ -225,11 +286,16 @@ bool post(Session &ss, const char *path, const char *ctype, const uint8_t *data,
     }
     ss.http.setTimeout(SERVER_TIMEOUT_MS);
     ss.http.addHeader("Content-Type", ctype);
+    // Голос — в том же ответе: без второго запроса (через интернет это
+    // лишнее TLS-рукопожатие, ~2,5 с). Старый сервер заголовок не знает и
+    // отвечает как раньше — тогда голос скачивается отдельно.
+    ss.http.addHeader("X-Sfera-Inline", "1");
     const int code = ss.http.POST(const_cast<uint8_t *>(data), len);
     if (code == 200) {
-      resp = ss.http.getString();
       ss.target = t;
       markWorked(t);
+      if (ss.http.hasHeader("X-Sfera-Json-Length")) return readInline(ss, resp, r);
+      resp = ss.http.getString();
       return true;
     }
     if (code < 0) snprintf(r.error, sizeof(r.error), "%s: %s", kTargetName[t], HTTPClient::errorToString(code).c_str());
@@ -245,7 +311,12 @@ bool post(Session &ss, const char *path, const char *ctype, const uint8_t *data,
 }
 
 bool download(Session &ss, const char *path, Result &r) {
-  if (ss.target < 0 || !ss.begin(ss.ep.base[ss.target] + path)) return false;
+  if (ss.target < 0) return false;
+  // По HTTPS — новое соединение: повторный запрос по тому же
+  // NetworkClientSecure через Funnel не получает ответа (таймаут чтения),
+  // хотя сервер соединение держит. Дома (HTTP) соединение переиспользуется.
+  if (ss.ep.base[ss.target].startsWith("https://")) ss.close();
+  if (!ss.begin(ss.ep.base[ss.target] + path)) return false;
   ss.http.setTimeout(10000);
   const int code = ss.http.GET();
   const int len = ss.http.getSize();
@@ -344,6 +415,11 @@ bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   tm.llm = t["llm"] | -1;
   tm.reply = t["reply"] | -1;
   tm.tts = t["tts"] | -1;
+  if (r.pcm) {  // голос пришёл в том же ответе
+    tm.downloadMs = ss.inlineMs;
+    tm.downBytes = r.samples * 2;
+    return true;
+  }
   const char *audio = doc["audio"] | "";
   if (!*audio) return true;
   const uint32_t t0 = millis();
@@ -367,7 +443,7 @@ void printTiming(const Timing &tm) {
                   part(tm.stt).c_str(), part(tm.rules).c_str(), part(tm.llm).c_str(), part(tm.reply).c_str(),
                   part(tm.tts).c_str());
   if (tm.downBytes) {
-    Console::printf("[SRV]   загрузка голоса %lu КБ: %lu мс (%.0f КБ/с)\n", (unsigned long)(tm.downBytes + 1023) / 1024,
+    Console::printf("[SRV]   голос ответа %lu КБ: %lu мс (%.0f КБ/с)\n", (unsigned long)(tm.downBytes + 1023) / 1024,
                     (unsigned long)tm.downloadMs, tm.downloadMs ? tm.downBytes / 1.024f / tm.downloadMs : 0.0f);
   }
 }
@@ -378,6 +454,7 @@ void process(const Request &q) {
   Session &ss = *ssp;
   ss.ep = snapshot();
   ss.target = -1;
+  ss.inlineMs = 0;
   if (q.type == Type::Health) {
     health(ss);
     return;
@@ -414,8 +491,13 @@ void process(const Request &q) {
       break;
     }
   }
-  tm.postMs = millis() - t0;
+  tm.postMs = millis() - t0 - ss.inlineMs;  // чтение голоса — отдельной строкой
   if (ok) ok = parse(ss, resp, r, tm);
+  if (!ok) {  // голос мог уже прийти в ответе
+    free(r.pcm);
+    r.pcm = nullptr;
+    r.samples = 0;
+  }
   ss.close();
   if (stale(q.gen)) {  // отменили, пока шёл запрос
     free(r.pcm);

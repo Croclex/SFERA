@@ -1,5 +1,6 @@
 """Разбор фраз правилами. Запуск: .venv-server/bin/python -m pytest server/tests -q"""
 
+import json
 from datetime import datetime
 
 import pytest
@@ -246,3 +247,29 @@ def test_access_key(monkeypatch):
     h = c.get("/v1/health").json()
     assert set(h) == {"ok", "version"}  # без ключа — без города и пояса
     assert "city" in c.get("/v1/health", headers={"X-Sfera-Key": key}).json()
+
+
+def test_inline_audio(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import sfera_server.app as app_mod
+
+    class FakeTts:
+        def synth(self, text):
+            return b"\x01\x00" * 800  # 0,05 с
+
+    monkeypatch.setitem(app_mod._models, "tts", FakeTts())
+    monkeypatch.setitem(app_mod._models, "llm", None)
+    c = TestClient(app_mod.app)
+    # без заголовка — как раньше: JSON и путь к голосу
+    j = c.post("/v1/text", json={"text": "сколько сейчас времени"}).json()
+    assert j["intent"] == "time" and j["audio"].startswith("/v1/audio/")
+    # с заголовком — JSON строкой и сразу PCM
+    r = c.post("/v1/text", json={"text": "сколько сейчас времени"}, headers={"X-Sfera-Inline": "1"})
+    n = int(r.headers["X-Sfera-Json-Length"])
+    head, pcm = r.content[:n], r.content[n:]
+    assert head.endswith(b"\n")
+    meta = json.loads(head)
+    assert meta["intent"] == "time" and meta["audio"] is None and meta["audio_bytes"] == len(pcm) == 1600
+    r = c.post("/v1/intent", json={"intent": "timer_left", "seconds": 90}, headers={"X-Sfera-Inline": "1"})
+    assert json.loads(r.content[:int(r.headers["X-Sfera-Json-Length"])])["audio_bytes"] == 1600

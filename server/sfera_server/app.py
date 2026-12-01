@@ -5,6 +5,7 @@
 
 import hashlib
 import hmac
+import json
 import threading
 import time
 
@@ -82,7 +83,18 @@ def _store_audio(pcm: bytes) -> str | None:
     return f"/v1/audio/{aid}.pcm"
 
 
-def _respond(parsed: Parsed, text: str, timing: dict) -> dict:
+INLINE_HEADER = "X-Sfera-Inline"
+
+
+def _inline(request: Request) -> bool:
+    """Клиент просит голос в том же ответе (колонка): без второго запроса за
+    /v1/audio — через интернет это лишнее TLS-рукопожатие."""
+    return request.headers.get(INLINE_HEADER) == "1"
+
+
+def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False) -> dict | Response:
+    """Ответ JSON (docs/PROTOCOL.md). С inline — одним телом: строка JSON,
+    перевод строки и сразу PCM голоса; длина JSON со \n — в X-Sfera-Json-Length."""
     now = CONFIG.now()
     t0 = time.time()
     try:
@@ -99,12 +111,17 @@ def _respond(parsed: Parsed, text: str, timing: dict) -> dict:
         "intent": parsed.intent,
         "slots": {k: v for k, v in parsed.slots.items() if k not in ("reason", "answer")},
         "reply": reply,
-        "audio": _store_audio(pcm),
+        "audio": None if inline else _store_audio(pcm),
         "audio_ms": len(pcm) // 2 * 1000 // RATE,
         "timing_ms": timing,
     }
     print(f"[SFERA] «{text}» → {parsed.intent} {out['slots']} «{reply}» {timing}", flush=True)
-    return out
+    if not inline:
+        return out
+    out["audio_bytes"] = len(pcm)
+    head = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    return Response(head + pcm, media_type="application/octet-stream",
+                    headers={"X-Sfera-Json-Length": str(len(head))})
 
 
 def understand(text: str) -> tuple[Parsed, dict]:
@@ -128,54 +145,56 @@ def understand(text: str) -> tuple[Parsed, dict]:
 
 
 @app.post("/v1/utterance")
-async def utterance(request: Request) -> dict:
+async def utterance(request: Request):
     pcm = await request.body()
     if len(pcm) < RATE // 5 or len(pcm) % 2:
         raise HTTPException(400, "нужен PCM 16 кГц 16 бит моно")
     if len(pcm) > MAX_UTTERANCE_S * RATE * 2:
         raise HTTPException(413, f"не длиннее {MAX_UTTERANCE_S} с")
     from starlette.concurrency import run_in_threadpool
+    inline = _inline(request)
 
     def work() -> dict:
         t0 = time.time()
         text = _models["stt"].transcribe(pcm)
         stt_ms = int((time.time() - t0) * 1000)
         parsed, timing = understand(text)
-        return _respond(parsed, text, {"stt": stt_ms, **timing})
+        return _respond(parsed, text, {"stt": stt_ms, **timing}, inline)
     return await run_in_threadpool(work)
 
 
 @app.post("/v1/text")
-def text_endpoint(body: dict = Body(...)) -> dict:
+def text_endpoint(request: Request, body: dict = Body(...)):
     """Отладка без звука: {"text": "поставь будильник на семь"}."""
     text = str(body.get("text", ""))
     parsed, timing = understand(text)
-    return _respond(parsed, text, timing)
+    return _respond(parsed, text, timing, _inline(request))
 
 
 @app.post("/v1/intent")
-def intent(body: dict = Body(...)) -> dict:
+def intent(request: Request, body: dict = Body(...)):
     name = body.get("intent")
+    inline = _inline(request)
     if name == "weather":
         when = body.get("when") if body.get("when") in ("now", "today", "tomorrow", "after_tomorrow") else "today"
-        return _respond(Parsed("weather", {"when": when, "city": body.get("city")}), "", {})
+        return _respond(Parsed("weather", {"when": when, "city": body.get("city")}), "", {}, inline)
     if name in ("time", "date"):
-        return _respond(Parsed(name), "", {})
+        return _respond(Parsed(name), "", {}, inline)
     if name == "timer_left":
-        return _respond(Parsed("timer_left", {"seconds": int(body.get("seconds") or 0)}), "", {})
+        return _respond(Parsed("timer_left", {"seconds": int(body.get("seconds") or 0)}), "", {}, inline)
     if name == "alarm_list":
         alarms = [{"hour": int(a["hour"]) % 24, "minute": int(a["minute"]) % 60, "day": a.get("day")}
                   for a in body.get("alarms") or [] if isinstance(a, dict) and "hour" in a and "minute" in a]
-        return _respond(Parsed("alarm_list", {"alarms": alarms}), "", {})
+        return _respond(Parsed("alarm_list", {"alarms": alarms}), "", {}, inline)
     raise HTTPException(400, f"неизвестное намерение {name!r}")
 
 
 @app.post("/v1/say")
-def say(body: dict = Body(...)) -> dict:
+def say(request: Request, body: dict = Body(...)):
     text = str(body.get("text", "")).strip()
     if not text:
         raise HTTPException(400, "пустой текст")
-    return _respond(Parsed("answer", {"answer": text}), "", {})
+    return _respond(Parsed("answer", {"answer": text}), "", {}, _inline(request))
 
 
 @app.get("/v1/audio/{aid}.pcm")
