@@ -84,6 +84,8 @@ void handle(const DetectionEvent &ev, uint32_t now) {
     Console::printf("[ASR] повторный wake word %.2f%s → жду команду ещё %d с (без сигнала)\n", ev.confidence, src,
                     LISTEN_WINDOW_MS / 1000);
     enterListening(now);
+    // Запись могла уже закончиться тишиной — тогда слушаем заново
+    if (!phraseActive() && !Alarms::ringing()) startPhrase();
     return;
   }
 
@@ -108,6 +110,9 @@ void handle(const DetectionEvent &ev, uint32_t now) {
   AudioOut::playOk();
   const uint32_t busyMs = cmd->run();  // мигания команды начнутся после вспышки
   enterListening(millis(), flashMs + busyMs);
+  // Следующая фраза — тоже на сервер, если команда сама не ждёт от него
+  // ответа (погода): новый запрос отменил бы её
+  if (!Backend::busy()) startPhrase();
   Console::printf("[ASR] жду следующую команду %d с\n", LISTEN_WINDOW_MS / 1000);
 }
 
@@ -199,12 +204,13 @@ void handleResult(Backend::Result &r, uint32_t now) {
     free(r.pcm);
   }
 
-  // Переспрос («На какое время?», «Не поняла») — сразу слушаем ответ
-  if (mine && !strcmp(r.intent, "none") && ms) {
+  // Продолжение разговора: после ответа колонка снова слушает (светодиод
+  // показывает ожидание), следующая фраза тоже уходит на сервер. Запись
+  // начнётся, когда ответ доиграет. Если сервер ещё занят (плата отправила
+  // список будильников), слушать начнём после его ответа.
+  if (mine || s_state == State::Listening) {
     enterListening(now, ms);
-    startPhrase();
-  } else if (s_state == State::Listening) {
-    enterListening(now, ms);
+    if (!Backend::busy()) startPhrase();
   }
 }
 }  // namespace

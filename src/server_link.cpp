@@ -66,6 +66,8 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
   }
 
   uint32_t cursor = AudioIn::position();
+  // Отметка для лога: до неё колонка ждала, пока доиграет её собственный звук
+  Console::printf("[SRV] слушаю фразу…\n");
   float noise = 0, peak = 0, thr = VAD_MIN_RMS;
   int loudRun = 0, start = -1, speech = 0, quiet = 0;
   size_t i = 0;
