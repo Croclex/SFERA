@@ -220,3 +220,11 @@ def test_bye_reply():
     from sfera_server.rules import Parsed
     assert build(Parsed("bye", {"thanks": False}), NOW, "Тбилиси") == "Хорошо, до связи!"
     assert build(Parsed("bye", {"thanks": True}), NOW, "Тбилиси") == "Пожалуйста! Обращайтесь."
+
+
+@pytest.mark.parametrize("text, intent", [
+    ("стоп таймер", "timer_cancel"), ("останови таймер", "timer_cancel"), ("сбрось таймер", "timer_cancel"),
+    ("стоп будильник", "alarm_cancel"), ("останови напоминание", "reminder_cancel"),
+])
+def test_stop_words_cancel(text, intent):
+    assert parse(text, NOW).intent == intent
