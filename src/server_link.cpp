@@ -409,6 +409,7 @@ bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   r.seconds = s["seconds"] | 0;
   r.level = s["level"] | 0;
   strlcpy(r.note, s["text"] | "", sizeof(r.note));
+  strlcpy(r.tz, doc["tz"] | "", sizeof(r.tz));
   JsonObject t = doc["timing_ms"];
   tm.stt = t["stt"] | -1;
   tm.rules = t["rules"] | -1;

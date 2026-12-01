@@ -12,7 +12,7 @@ import time
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import __version__, replies, rules
+from . import __version__, replies, rules, runtime
 from .config import CONFIG
 from .rules import Parsed
 
@@ -41,7 +41,8 @@ def _authorized(request: Request) -> bool:
 async def _check_key(request: Request, call_next):
     """Без верного ключа — 401. /v1/health отвечает всегда (проверка Docker),
     но без ключа только ok и версией."""
-    if request.url.path != "/v1/health" and not _authorized(request):
+    # /settings — статическая страница без данных: ключ она спросит сама
+    if request.url.path not in ("/v1/health", "/settings") and not _authorized(request):
         return JsonLine({"detail": "нужен ключ доступа (заголовок X-Sfera-Key)"}, status_code=401)
     return await call_next(request)
 
@@ -61,6 +62,7 @@ def _load() -> None:
     from .stt import Stt
     from .tts import Tts
     t0 = time.time()
+    runtime.load()
     _models["tts"] = Tts(CONFIG.models_dir, CONFIG.tts_speaker)
     _models["stt"] = Stt(CONFIG.models_dir, CONFIG.stt_model, CONFIG.stt_compute, CONFIG.stt_threads,
                          CONFIG.stt_beam, CONFIG.stt_prompt)
@@ -114,6 +116,8 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False) -> d
         "audio": None if inline else _store_audio(pcm),
         "audio_ms": len(pcm) // 2 * 1000 // RATE,
         "timing_ms": timing,
+        # Часовой пояс для часов платы (POSIX TZ): колонка берёт его сама
+        "tz": runtime.posix_tz(CONFIG.tz),
     }
     print(f"[SFERA] «{text}» → {parsed.intent} {out['slots']} «{reply}» {timing}", flush=True)
     if not inline:
@@ -204,6 +208,96 @@ def audio(aid: str) -> Response:
     if not hit:
         raise HTTPException(404, "нет такого ответа (истёк срок хранения)")
     return Response(hit[1], media_type="application/octet-stream")
+
+
+# --- Настройки на лету (страница /settings) ------------------------------------
+_stt_loading = threading.Event()
+
+
+@app.get("/settings")
+def settings_page() -> Response:
+    import os
+    with open(os.path.join(os.path.dirname(__file__), "settings.html"), encoding="utf-8") as f:
+        return Response(f.read(), media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/v1/settings")
+def get_settings() -> dict:
+    llm = _models.get("llm")
+    return {
+        "version": __version__,
+        "values": runtime.current(),
+        "options": {"tts_speaker": runtime.SPEAKERS, "stt_model": runtime.STT_MODELS,
+                    "llm_model": llm.models() if llm else [], "tz": runtime.TZ_SUGGESTIONS},
+        "stt_loading": _stt_loading.is_set(),
+    }
+
+
+def _reload_stt(name: str) -> None:
+    from .stt import Stt
+    t0 = time.time()
+    try:
+        _models["stt"] = Stt(CONFIG.models_dir, name, CONFIG.stt_compute, CONFIG.stt_threads, CONFIG.stt_beam,
+                             CONFIG.stt_prompt)
+        print(f"[SFERA] распознавание речи: {name}, загружено за {time.time() - t0:.0f} с", flush=True)
+    except Exception as e:
+        print(f"[SFERA] не удалось загрузить Whisper {name}: {e}", flush=True)
+    finally:
+        _stt_loading.clear()
+
+
+@app.post("/v1/settings")
+def set_settings(body: dict = Body(...)) -> dict:
+    """Частичное обновление: city, tz, tts_speaker, llm_model, stt_model."""
+    new = {k: str(body[k]).strip() for k in runtime.EDITABLE if k in body and body[k] is not None}
+    llm = _models.get("llm")
+    if "city" in new and not new["city"]:
+        raise HTTPException(400, "пустой город")
+    if "tz" in new and not runtime.valid_tz(new["tz"]):
+        raise HTTPException(400, f"неизвестный часовой пояс «{new['tz']}» (пример: Europe/Moscow)")
+    if "tts_speaker" in new and new["tts_speaker"] not in runtime.SPEAKERS:
+        raise HTTPException(400, f"нет голоса «{new['tts_speaker']}»")
+    if "stt_model" in new and new["stt_model"] not in runtime.STT_MODELS:
+        raise HTTPException(400, f"нет модели распознавания «{new['stt_model']}»")
+    if "llm_model" in new and new["llm_model"] != CONFIG.llm_model and (not llm or new["llm_model"] not in llm.models()):
+        raise HTTPException(400, f"модель «{new['llm_model']}» не скачана в Ollama (ollama pull …)")
+
+    changed = [k for k, v in new.items() if v != getattr(CONFIG, k)]
+    for k in changed:
+        setattr(CONFIG, k, new[k])
+    if "tts_speaker" in changed:
+        _models["tts"].speaker = CONFIG.tts_speaker
+    if "llm_model" in changed and llm:
+        threading.Thread(target=llm.switch, args=(CONFIG.llm_model,), daemon=True).start()
+    if "stt_model" in changed:
+        _stt_loading.set()
+        threading.Thread(target=_reload_stt, args=(CONFIG.stt_model,), daemon=True).start()
+    if changed:
+        runtime.save()
+        print(f"[SFERA] настройки изменены: {', '.join(f'{k}={getattr(CONFIG, k)}' for k in changed)}", flush=True)
+    names = {"city": "город", "tz": "часовой пояс", "tts_speaker": "голос", "llm_model": "модель LLM",
+             "stt_model": "распознавание речи"}
+    return {"changed": [names[k] for k in changed], "values": runtime.current()}
+
+
+@app.post("/v1/settings/preview")
+def preview_voice(body: dict = Body(...)) -> Response:
+    """Пример голоса для страницы настроек — WAV, чтобы браузер проиграл сам."""
+    import io
+    import wave
+    speaker = str(body.get("speaker") or CONFIG.tts_speaker)
+    if speaker not in runtime.SPEAKERS:
+        raise HTTPException(400, f"нет голоса «{speaker}»")
+    text = str(body.get("text") or f"Привет! Сейчас {replies.clock_words(CONFIG.now().hour, CONFIG.now().minute, 'nom')}. "
+                                     "На какое время поставить будильник?")
+    pcm = _models["tts"].synth(text, speaker)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(pcm)
+    return Response(buf.getvalue(), media_type="audio/wav")
 
 
 @app.get("/v1/health")

@@ -55,6 +55,27 @@ class Llm:
         self.timeout = timeout
         self.keep_alive = keep_alive
 
+    def models(self) -> list[str]:
+        """Модели, скачанные в Ollama."""
+        try:
+            r = httpx.get(f"{self.url}/api/tags", timeout=3)
+            return sorted(m["name"] for m in r.json().get("models", []))
+        except Exception:
+            return []
+
+    def switch(self, model: str) -> None:
+        """Сменить модель: старую выгрузить из памяти (у MiniPC 14 ГБ, две
+        модели вместе не помещаются), новую загрузить заранее, чтобы первый
+        вопрос не ждал загрузки."""
+        old, self.model = self.model, model
+        try:
+            if old != model:
+                httpx.post(f"{self.url}/api/generate", json={"model": old, "keep_alive": 0}, timeout=30)
+            httpx.post(f"{self.url}/api/generate", json={"model": model, "keep_alive": self.keep_alive},
+                       timeout=120)
+        except Exception as e:
+            print(f"[LLM] смена модели: {e}", flush=True)
+
     def available(self) -> bool:
         try:
             r = httpx.get(f"{self.url}/api/tags", timeout=3)

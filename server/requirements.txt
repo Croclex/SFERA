@@ -9,3 +9,4 @@ faster-whisper==1.1.1
 pymorphy3==2.0.2
 pymorphy3-dicts-ru==2.4.417150.4580142
 requests>=2.31  # нужен faster-whisper 1.1.1, но не указан в его зависимостях
+tzdata  # база часовых поясов: zoneinfo и POSIX TZ для платы (runtime.posix_tz)

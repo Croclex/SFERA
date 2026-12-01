@@ -49,12 +49,14 @@ class Tts:
         t = re.sub(r"[^А-Яа-яЁё0-9 ,.!?:;\-—+()]", " ", t)
         return re.sub(r"\s+", " ", t).strip()
 
-    def synth(self, text: str) -> bytes:
-        """PCM 16 кГц 16 бит моно. Одинаковые фразы берутся из кэша."""
+    def synth(self, text: str, speaker: str | None = None) -> bytes:
+        """PCM 16 кГц 16 бит моно. Одинаковые фразы берутся из кэша.
+        speaker — другой голос для этой фразы (прослушивание на /settings)."""
+        speaker = speaker or self.speaker
         text = self.prepare(text)
         if not text:
             return b""
-        key = hashlib.sha1(f"{self.speaker}|{text}".encode()).hexdigest()
+        key = hashlib.sha1(f"{speaker}|{text}".encode()).hexdigest()
         with self._lock:
             if key in self._cache:
                 return self._cache[key]
@@ -63,7 +65,7 @@ class Tts:
             for sent in re.split(r"(?<=[.!?])\s+", text):
                 if not sent.strip():
                     continue
-                audio = self.model.apply_tts(text=sent, speaker=self.speaker, sample_rate=48000,
+                audio = self.model.apply_tts(text=sent, speaker=speaker, sample_rate=48000,
                                              put_accent=True, put_yo=True).numpy()
                 parts.append(audio)
                 parts.append(np.zeros(48000 // 6, dtype=np.float32))  # пауза между предложениями

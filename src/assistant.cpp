@@ -10,6 +10,7 @@
 #include "server_link.h"
 #include "settings.h"
 #include "voice.h"
+#include "wall_clock.h"
 
 namespace {
 enum class State { WaitWake, Listening };
@@ -196,6 +197,13 @@ void handleResult(Backend::Result &r, uint32_t now) {
     Console::printf("[SRV] ошибка: %s\n", r.error);
     AudioOut::playError();
     return;
+  }
+
+  // Часовой пояс задаётся на сервере (страница /settings): часы платы и
+  // будильники должны считать время так же
+  if (r.tz[0] && Settings::timezone() != r.tz) {
+    Console::printf("[NET] часовой пояс от сервера: %s (был %s)\n", r.tz, Settings::timezone().c_str());
+    WallClock::setTimezone(r.tz);
   }
 
   uint32_t ms = 0;

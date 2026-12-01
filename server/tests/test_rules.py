@@ -273,3 +273,72 @@ def test_inline_audio(monkeypatch):
     assert meta["intent"] == "time" and meta["audio"] is None and meta["audio_bytes"] == len(pcm) == 1600
     r = c.post("/v1/intent", json={"intent": "timer_left", "seconds": 90}, headers={"X-Sfera-Inline": "1"})
     assert json.loads(r.content[:int(r.headers["X-Sfera-Json-Length"])])["audio_bytes"] == 1600
+
+
+def test_posix_tz():
+    from sfera_server.runtime import posix_tz
+    assert posix_tz("Asia/Tbilisi") == "<+04>-4"
+    assert posix_tz("Europe/Moscow") == "MSK-3"
+    assert posix_tz("Нет/Такого") == ""
+
+
+def test_settings_api(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    import sfera_server.app as app_mod
+    from sfera_server import runtime
+    from sfera_server.config import CONFIG
+
+    class FakeTts:
+        speaker = CONFIG.tts_speaker
+
+        def synth(self, text, speaker=None):
+            return b"\x00\x00" * 160
+
+    class FakeLlm:
+        model = CONFIG.llm_model
+
+        def models(self):
+            return [CONFIG.llm_model, "qwen3.5:9b"]
+
+        def switch(self, m):
+            self.model = m
+
+    for k in runtime.EDITABLE:  # вернуть настройки после теста
+        monkeypatch.setattr(CONFIG, k, getattr(CONFIG, k))
+    monkeypatch.setattr(CONFIG, "models_dir", str(tmp_path))
+    monkeypatch.setattr(CONFIG, "key", "")
+    monkeypatch.setitem(app_mod._models, "tts", FakeTts())
+    monkeypatch.setitem(app_mod._models, "llm", FakeLlm())
+    c = TestClient(app_mod.app)
+
+    assert "Сфера — настройки" in c.get("/settings").text
+    j = c.get("/v1/settings").json()
+    assert j["values"]["city"] == CONFIG.city and "qwen3.5:9b" in j["options"]["llm_model"]
+
+    r = c.post("/v1/settings", json={"city": "Москва", "tz": "Europe/Moscow", "tts_speaker": "baya",
+                                     "llm_model": "qwen3.5:9b"})
+    assert r.status_code == 200, r.text
+    assert set(r.json()["changed"]) == {"город", "часовой пояс", "голос", "модель LLM"}
+    assert app_mod._models["tts"].speaker == "baya"
+    saved = json.loads((tmp_path / "settings.json").read_text())
+    assert saved["city"] == "Москва" and saved["tz"] == "Europe/Moscow"
+    # часовой пояс уходит плате в каждом ответе
+    assert c.post("/v1/text", json={"text": "сколько сейчас времени"}).json()["tz"] == "MSK-3"
+
+    assert c.post("/v1/settings", json={"tz": "Луна/Море"}).status_code == 400
+    assert c.post("/v1/settings", json={"llm_model": "нет-такой"}).status_code == 400
+    assert c.post("/v1/settings", json={"tts_speaker": "robot"}).status_code == 400
+    assert c.post("/v1/settings/preview", json={"speaker": "aidar"}).headers["content-type"] == "audio/wav"
+
+
+def test_settings_need_key(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import sfera_server.app as app_mod
+    from dataclasses import replace
+    monkeypatch.setattr(app_mod, "CONFIG", replace(app_mod.CONFIG, key="k123"))
+    c = TestClient(app_mod.app)
+    assert c.get("/settings").status_code == 200  # страница без данных
+    assert c.get("/v1/settings").status_code == 401
+    assert c.post("/v1/settings", json={"city": "X"}).status_code == 401

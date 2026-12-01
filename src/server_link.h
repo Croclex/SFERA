@@ -28,6 +28,7 @@ struct Result {
   int seconds;   // timer_set
   int level;     // volume_set
   char note[64];  // reminder_set: о чём напомнить
+  char tz[48];    // часовой пояс сервера (POSIX TZ) — колонка подстраивает свои часы
   // голос ответа: PCM 16 кГц моно в PSRAM, владелец — получатель
   int16_t *pcm;
   size_t samples;

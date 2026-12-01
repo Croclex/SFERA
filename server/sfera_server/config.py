@@ -10,8 +10,10 @@ def _env(name: str, default: str) -> str:
     return os.environ.get(name, default).strip()
 
 
-@dataclass(frozen=True)
+@dataclass
 class Config:
+    # city, tz, tts_speaker, llm_model, stt_model меняются на лету со страницы
+    # /settings (runtime.py) и сохраняются в settings.json
     tz: str = _env("SFERA_TZ", "Asia/Tbilisi")
     # Ключ доступа: если задан, каждый запрос должен нести заголовок X-Sfera-Key
     # (обязательно, когда сервер опубликован в интернет через Tailscale Funnel)
