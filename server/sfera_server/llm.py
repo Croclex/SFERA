@@ -75,7 +75,9 @@ class Llm:
                 # Модель остаётся в памяти: иначе первый запрос после паузы
                 # ждёт её загрузки с диска
                 "keep_alive": self.keep_alive,
-                "options": {"temperature": 0},
+                # Контекст 4096 токенов: промпт и ответ занимают меньше тысячи,
+                # а по умолчанию Ollama берёт 32768 — лишние гигабайты памяти
+                "options": {"temperature": 0, "num_ctx": 4096},
                 "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
             })
             r.raise_for_status()

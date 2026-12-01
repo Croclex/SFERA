@@ -24,7 +24,7 @@ class Config:
     # LLM через Ollama: запасной разбор фраз и свободные ответы
     llm_enabled: bool = _env("SFERA_LLM", "1") == "1"
     llm_url: str = _env("SFERA_LLM_URL", "http://localhost:11434")
-    llm_model: str = _env("SFERA_LLM_MODEL", "qwen2.5:7b")
+    llm_model: str = _env("SFERA_LLM_MODEL", "gemma4:12b")
     llm_timeout: float = float(_env("SFERA_LLM_TIMEOUT", "30"))
     llm_keep_alive: str = _env("SFERA_LLM_KEEP_ALIVE", "24h")
     # Синтез ответов (Silero)

@@ -20,7 +20,7 @@
 2. Ollama для LLM (один раз) и модель:
    ```bash
    curl -fsSL https://ollama.com/install.sh | sh
-   ollama pull qwen2.5:7b          # модель из SFERA_LLM_MODEL в .env
+   ollama pull gemma4:12b          # модель из SFERA_LLM_MODEL в .env
    ```
    Встроенная видеокарта AMD (Radeon 780M и т. п.) по умолчанию не используется. Включить:
    `sudo systemctl edit ollama` → в секцию `[Service]` строку `Environment="OLLAMA_IGPU_ENABLE=1"`,
@@ -65,7 +65,7 @@ docker compose exec sfera python -m sfera_server.bench small medium large-v3-tur
 | `SFERA_STT_MODEL` | `small` | модель Whisper |
 | `SFERA_STT_PROMPT` | — | слова-подсказки: свои города, имена |
 | `SFERA_LLM` | `1` | `0` — без LLM (только правила) |
-| `SFERA_LLM_MODEL` | `qwen2.5:7b` | `qwen2.5:3b` вдвое быстрее, но хуже понимает |
+| `SFERA_LLM_MODEL` | `gemma4:12b` | лучший русский из проверенных; `qwen3.5:9b` чуть быстрее, но изредка вставляет китайские символы, `qwen2.5:7b` — часто |
 | `SFERA_TTS_SPEAKER` | `xenia` | голос ответов, как во flash колонки |
 
 ## Что понимает

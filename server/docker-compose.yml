@@ -20,7 +20,7 @@ services:
       SFERA_STT_PROMPT: ${SFERA_STT_PROMPT:-}
       SFERA_LLM: ${SFERA_LLM:-1}
       SFERA_LLM_URL: ${SFERA_LLM_URL:-http://localhost:11434}
-      SFERA_LLM_MODEL: ${SFERA_LLM_MODEL:-qwen2.5:7b}
+      SFERA_LLM_MODEL: ${SFERA_LLM_MODEL:-gemma4:12b}
       SFERA_LLM_KEEP_ALIVE: ${SFERA_LLM_KEEP_ALIVE:-24h}
       SFERA_TTS_SPEAKER: ${SFERA_TTS_SPEAKER:-xenia}
     volumes:
@@ -44,7 +44,7 @@ services:
       - ollama
     environment:
       OLLAMA_HOST: ollama:11434
-    entrypoint: ["/bin/sh", "-c", "sleep 5 && ollama pull ${SFERA_LLM_MODEL:-qwen2.5:7b}"]
+    entrypoint: ["/bin/sh", "-c", "sleep 5 && ollama pull ${SFERA_LLM_MODEL:-gemma4:12b}"]
     restart: "no"
 
 volumes:
