@@ -358,3 +358,13 @@ def test_ringing_controls(text, intent):
 def test_stop_words_not_bye_with_object():
     assert p("выключи будильник")[0] == "alarm_cancel"
     assert p("выключи свет") is None or p("выключи свет")[0] != "bye"
+
+
+@pytest.mark.parametrize("text", ["обнови прошивку", "обновись", "проверь обновления", "есть обновления",
+                                  "обнови себя"])
+def test_update_check(text):
+    assert p(text)[0] == "update_check"
+
+
+def test_update_not_hijacked():
+    assert p("обнови будильник на семь")[0] != "update_check"

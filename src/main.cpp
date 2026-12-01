@@ -17,6 +17,7 @@
 #include "detector.h"
 #include "led.h"
 #include "log.h"
+#include "ota.h"
 #include "server_link.h"
 #include "settings.h"
 #include "setup_portal.h"
@@ -143,7 +144,8 @@ static void printHelp() {
       "  alarm ЧЧ:ММ   — поставить будильник (ближайшее такое время)\n"
       "  alarm del ЧЧ:ММ | clear | stop — удалить / удалить все / выключить звонок\n"
       "  timer <сек>   — таймер, timer off — отменить\n"
-      "  setup         — точка доступа для настройки с телефона, setup off — выключить\n");
+      "  setup         — точка доступа для настройки с телефона, setup off — выключить\n"
+      "  ota           — обновление прошивки: ota check — проверить GitHub, ota update — обновить\n");
 }
 
 static void showLevel() {
@@ -321,6 +323,9 @@ static void handleLine(char *line) {
   else if (!strcmp(line, "ask") && arg && *arg) handleAsk(arg);
   else if (!strcmp(line, "alarm")) handleAlarm(arg);
   else if (!strcmp(line, "timer")) handleTimer(arg);
+  else if (!strcmp(line, "ota") && arg && !strcmp(arg, "check")) Ota::check(Ota::Source::Serial, false);
+  else if (!strcmp(line, "ota") && arg && !strcmp(arg, "update")) Ota::check(Ota::Source::Serial, true);
+  else if (!strcmp(line, "ota")) Ota::printStatus();
   else if (!strcmp(line, "setup") && arg && !strcmp(arg, "off")) Portal::stop();
   else if (!strcmp(line, "setup")) Portal::start("по команде");
   else if (*line) Console::printf("Неизвестная команда '%s'. Введите help\n", line);
@@ -386,11 +391,13 @@ void setup() {
   Backend::begin();
   Alarms::begin();
   Portal::begin();
+  Ota::begin();
 
   printInfo();
   printHelp();
 
-  if (spkOk) AudioOut::playStartup();
+  // После ночного обновления — без сигнала: все спят
+  if (spkOk && !Ota::quietBoot()) AudioOut::playStartup();
   if (!micOk) {
     Led::blink(10, 255, 0, 0);
     AudioOut::playError();
@@ -406,6 +413,7 @@ void loop() {
   WallClock::update(now);
   Alarms::update(now);
   Portal::update(now);
+  Ota::update(now);
   Assistant::update(now);  // светодиод обновляет своя задача (led.cpp)
   delay(5);
 }

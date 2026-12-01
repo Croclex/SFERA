@@ -224,6 +224,11 @@ def parse(text: str, now: datetime) -> Parsed | None:
     if all(t in BYE_WORDS for t in toks) and any(t in BYE_KEYS for t in toks):
         return Parsed("bye", {"thanks": "спасибо" in toks})
 
+    # «Обнови прошивку», «обновись», «проверь обновления» — плата идёт на
+    # GitHub (src/ota.cpp) и сама говорит, что нашла
+    if _has(toks, "обнов") and (len(toks) <= 2 or _has(toks, "прошивк", "себя", "систем", "есть", "провер")):
+        return Parsed("update_check")
+
     # «Отложи», «отложи будильник» — плата откладывает звонящий будильник
     # на ALARM_SNOOZE_MIN
     if _has(toks, "отлож"):

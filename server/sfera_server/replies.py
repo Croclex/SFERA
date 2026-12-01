@@ -129,6 +129,8 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
         return f"Сейчас {clock_words(now.hour, now.minute, 'nom')}."
     if i == "date":
         return f"Сегодня {WEEKDAYS[now.weekday()]}, {ordinal_day(now.day)} {MONTHS_GEN[now.month - 1]}."
+    if i == "update_check":
+        return "Проверяю обновления."
     if i == "alarm_snooze":
         return "Хорошо, разбужу через десять минут."
     if i == "bye":

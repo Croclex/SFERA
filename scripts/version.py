@@ -30,7 +30,8 @@ print(f"SFERA: версия {full}")
 
 header = os.path.join(proj, "include", "version.h")
 content = ("#pragma once\n// Сгенерировано scripts/version.py — не редактировать вручную.\n"
-           f'#define SFERA_VERSION "{full}"\n')
+           f'#define SFERA_VERSION "{full}"\n'
+           f'#define SFERA_VERSION_NUM "{version}"\n')
 old = None
 if os.path.exists(header):
     with open(header, encoding="utf-8") as f:

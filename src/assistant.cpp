@@ -7,6 +7,7 @@
 #include "detector.h"
 #include "led.h"
 #include "log.h"
+#include "ota.h"
 #include "server_link.h"
 #include "settings.h"
 #include "voice.h"
@@ -50,6 +51,12 @@ void handle(const DetectionEvent &ev, uint32_t now) {
   const char *src = ev.simulated ? " (serial)" : "";
 
   const bool isWake = strcmp(ev.label, WAKE_LABEL) == 0;
+
+  // Скачивается прошивка — после неё перезагрузка, слушать нечего
+  if (Ota::installing()) {
+    Console::printf("[ASR] '%s' проигнорировано: обновляется прошивка\n", ev.label);
+    return;
+  }
 
   // Не реагируем на собственные сигналы колонки. Кроме wake word во время
   // звонка: звонок играет почти без пауз, и иначе его не остановить
@@ -175,6 +182,14 @@ bool apply(const Backend::Result &r) {
     Alarms::stopRinging();
     return true;
   }
+  if (!strcmp(i, "update_check")) {
+    // Результат плата скажет сама (Backend::say), когда сходит на GitHub
+    if (!Ota::check(Ota::Source::Voice)) {
+      Backend::say("Сейчас не получится проверить обновления.");
+      return false;
+    }
+    return true;
+  }
   if (!strcmp(i, "alarm_list")) {
     // Сервер не знает будильников платы: шлём список, ответ придёт отдельно
     Backend::intent(Alarms::listJson().c_str());
@@ -239,7 +254,9 @@ void handleResult(Backend::Result &r, uint32_t now) {
   }
 
   // «Отбой», «всё, спасибо» — прощание и конец разговора: больше не слушаем
-  if (!strcmp(r.intent, "bye")) {
+  // «Обнови прошивку» — тоже: дальше колонка говорит сама и, возможно,
+  // перезагрузится
+  if (!strcmp(r.intent, "bye") || !strcmp(r.intent, "update_check")) {
     Console::printf("[ASR] конец разговора → жду wake word\n");
     enterWaitWake();
     return;

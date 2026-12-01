@@ -1,0 +1,79 @@
+# Релиз прошивки по тегу vX.Y.Z: сборка обоих env, подпись, файлы в релиз.
+# Колонки находят релиз сами (src/ota.cpp) и ставят sfera-<env>.bin, если
+# версия новее и подпись сходится с ключом в src/ota_key.h.
+#
+# Нужен секрет репозитория OTA_SIGNING_KEY — закрытый ключ ECDSA P-256 в PEM
+# (Settings → Secrets and variables → Actions). Без него релиз не создаётся.
+name: Release firmware
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Тег совпадает с VERSION
+        run: |
+          want="v$(tr -d '[:space:]' < VERSION)"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then
+            echo "::error::Тег $GITHUB_REF_NAME, а в файле VERSION $want"
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Сборка
+        run: |
+          pip install --quiet platformio
+          pio run -e uart -e usb
+
+      - name: Подпись
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          if [ -z "$OTA_SIGNING_KEY" ]; then
+            echo "::error::Нет секрета OTA_SIGNING_KEY — колонки не примут неподписанную прошивку"
+            exit 1
+          fi
+          mkdir dist
+          umask 077
+          printf '%s\n' "$OTA_SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
+          # Открытый ключ — тот, что зашит в прошивку
+          sed -n 's/^ *"\(.*\)\\n"[;]*$/\1/p' src/ota_key.h > "$RUNNER_TEMP/pub.pem"
+          for env in uart usb; do
+            bin="dist/sfera-$env.bin"
+            cp ".pio/build/$env/firmware.bin" "$bin"
+            openssl dgst -sha256 -sign "$RUNNER_TEMP/key.pem" -out "$bin.sig" "$bin"
+            openssl dgst -sha256 -verify "$RUNNER_TEMP/pub.pem" -signature "$bin.sig" "$bin"
+          done
+          rm -f "$RUNNER_TEMP/key.pem"
+          (cd dist && sha256sum * > SHA256SUMS)
+          ls -l dist
+
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          # Раздел CHANGELOG.md этой версии
+          awk -v h="## v$ver" 'index($0, h) == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "SFERA $GITHUB_REF_NAME" > notes.md
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "SFERA $GITHUB_REF_NAME" --notes-file notes.md
+          fi
