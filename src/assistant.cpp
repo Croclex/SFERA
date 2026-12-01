@@ -217,13 +217,13 @@ bool apply(const Backend::Result &r) {
 void handleResult(Backend::Result &r, uint32_t now) {
   const bool mine = r.kind == Backend::Kind::Phrase && r.gen == s_phraseGen;
   if (r.gen != Backend::generation()) {  // устарел: был запрос новее
-    free(r.pcm);
+    Backend::freeAudio(r);
     return;
   }
   if (mine) s_phraseGen = 0;
 
   if (!r.ok) {
-    free(r.pcm);
+    Backend::freeAudio(r);
     if (r.silence) {
       Console::printf("[ASR] фразы не было\n");
       return;  // окно ожидания закончится само
@@ -246,11 +246,12 @@ void handleResult(Backend::Result &r, uint32_t now) {
     Led::flash();
     speak = apply(r);
   }
-  if (speak && r.pcm) {
+  if (speak && (r.pcm || r.stream)) {
     ms = r.samples * 1000 / AUDIO_SAMPLE_RATE;
-    AudioOut::playBuffer(r.pcm, r.samples);
+    if (r.stream) AudioOut::playStream(r.stream);
+    else AudioOut::playBuffer(r.pcm, r.samples);
   } else {
-    free(r.pcm);
+    Backend::freeAudio(r);
   }
 
   // «Отбой», «всё, спасибо» — прощание и конец разговора: больше не слушаем

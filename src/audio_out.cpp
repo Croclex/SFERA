@@ -18,6 +18,7 @@ struct Item {
   char path[32];     // файл: путь в LittleFS
   int16_t *pcm;      // буфер: PCM моно (освобождается после проигрывания)
   uint32_t samples;  // буфер: число сэмплов
+  AudioStream *stream;  // голос, который ещё скачивается
 };
 
 constexpr size_t CHUNK = 256;      // стерео-кадров за один write
@@ -103,12 +104,58 @@ void writeBuffer(const Item &it) {
   }
 }
 
+// Играет то, что уже пришло. Перед началом и после опустошения буфера ждёт
+// запаса STREAM_PREBUFFER_MS (I2S тем временем выдаёт тишину), чтобы голос
+// не рвался на каждом пакете.
+void writeStream(const Item &it) {
+  static int16_t buf[CHUNK * 2];
+  AudioStream *st = it.stream;
+  const uint32_t prebuf = (uint32_t)SPK_SAMPLE_RATE * STREAM_PREBUFFER_MS / 1000;
+  const float gain = s_gain;
+  const uint32_t t0 = millis();
+  uint32_t i = 0, waits = 0;
+  bool buffering = true, started = false;
+  while (!s_abort && i < st->capacity) {
+    const bool fin = st->done.load();  // сначала done: тогда filled уже окончательное
+    const uint32_t avail = st->filled.load();
+    if (fin && i >= avail) break;
+    if (buffering) {
+      if (!fin && avail < st->capacity && avail - i < prebuf) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+        continue;
+      }
+      buffering = false;
+      if (!started) {
+        started = true;
+        Console::printf("[SPK] ответ звучит через %lu мс после начала загрузки\n", (unsigned long)(millis() - t0));
+      }
+    }
+    if (i >= avail) {  // загрузка не успевает — снова набрать запас
+      buffering = true;
+      waits++;
+      continue;
+    }
+    const size_t n = min<size_t>(CHUNK, avail - i);
+    for (size_t k = 0; k < n; k++) {
+      const int16_t s = (int16_t)(st->pcm[i + k] * gain);
+      buf[2 * k] = s;
+      buf[2 * k + 1] = s;
+    }
+    writeStereo(buf, n);
+    i += n;
+  }
+  if (waits) Console::printf("[SPK] загрузка не успевала: %lu пауз в ответе\n", (unsigned long)waits);
+}
+
 void speakerTask(void *) {
   Item it;
   for (;;) {
     if (xQueueReceive(s_queue, &it, portMAX_DELAY) != pdTRUE) continue;
     s_abort = false;
-    if (it.pcm) {
+    if (it.stream) {
+      writeStream(it);
+      it.stream->drop();
+    } else if (it.pcm) {
       writeBuffer(it);
       free(it.pcm);
     } else if (it.path[0]) {
@@ -175,20 +222,30 @@ bool AudioOut::begin() {
 }
 
 void AudioOut::tone(uint16_t freqHz, uint16_t ms) {
-  Item it{freqHz, ms, {0}, nullptr, 0};
+  Item it{freqHz, ms, {0}, nullptr, 0, nullptr};
   enqueue(it);
 }
 
 bool AudioOut::playFile(const char *path) {
-  Item it{0, 0, {0}, nullptr, 0};
+  Item it{0, 0, {0}, nullptr, 0, nullptr};
   strlcpy(it.path, path, sizeof(it.path));
   return enqueue(it);
 }
 
 bool AudioOut::playBuffer(int16_t *pcm, size_t samples) {
-  Item it{0, 0, {0}, pcm, (uint32_t)samples};
+  Item it{0, 0, {0}, pcm, (uint32_t)samples, nullptr};
   if (!pcm || !samples || !enqueue(it)) {
     free(pcm);
+    return false;
+  }
+  return true;
+}
+
+bool AudioOut::playStream(AudioStream *stream) {
+  if (!stream) return false;
+  Item it{0, 0, {0}, nullptr, 0, stream};
+  if (!enqueue(it)) {
+    stream->drop();
     return false;
   }
   return true;
@@ -201,6 +258,7 @@ void AudioOut::stop() {
   Item it;
   while (xQueueReceive(s_queue, &it, 0) == pdTRUE) {
     free(it.pcm);
+    if (it.stream) it.stream->drop();
     s_pending--;
   }
   s_abort = true;

@@ -2,6 +2,8 @@
 
 #include <Arduino.h>
 
+#include "audio_stream.h"
+
 // Два MAX98357 на I2S1: звуковые сигналы (тоны) и голосовые фрагменты из
 // LittleFS (PCM 16 кГц моно, tools/build_voice.py). Всё ставится в одну
 // очередь и играется по порядку отдельной задачей.
@@ -18,6 +20,11 @@ bool playFile(const char *path);
 // переходит во владение AudioOut и освобождается free() после проигрывания
 // (и при ошибке).
 bool playBuffer(int16_t *pcm, size_t samples);
+
+// Поставить в очередь голос, который ещё скачивается: играет по мере
+// загрузки, начиная с STREAM_PREBUFFER_MS. AudioOut становится слушателем
+// потока и отпускает его (drop) после проигрывания или при ошибке.
+bool playStream(AudioStream *stream);
 
 // Прервать текущий звук и очистить очередь
 void stop();

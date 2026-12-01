@@ -203,8 +203,8 @@ struct Session {
   int target = -1;  // по какому адресу пришёл ответ
   int cur = LOCAL;  // адрес текущего запроса
   bool reused = false;  // текущий запрос пошёл по уже открытому соединению
-  uint32_t inlineMs = 0;  // чтение голоса, пришедшего в том же ответе
-  uint32_t sentBytes = 0, gotBytes = 0;  // тело запроса и голос ответа по сети
+  uint32_t audioLeft = 0;  // байт голоса в ответе, ещё не прочитанных (X-Sfera-Inline)
+  uint32_t sentBytes = 0;  // тело запроса по сети
   bool mulawUp = false, mulawDown = false;  // в каком виде они шли
   String mulawOk[2];  // адрес, который уже ответил голосом в µ-law (новый сервер)
 
@@ -328,27 +328,44 @@ bool readInline(Session &ss, String &resp, Result &r) {
   }
   head[jsonLen] = 0;
   resp = head.get();
-  if (pcmLen < 2) return true;
-  const uint32_t t0 = millis();
-  // µ-law читается во вторую половину буфера и раскодируется на месте
-  const size_t off = ss.mulawDown ? pcmLen : 0;
-  auto *pcm = static_cast<uint8_t *>(ps_malloc(pcmLen * (ss.mulawDown ? 2 : 1)));
-  if (!pcm) {
-    fail(r, "нет памяти под голос ответа");
-    return false;
-  }
-  const size_t got = readExact(s, pcm + off, pcmLen);
-  if (got < 2) {
-    free(pcm);
-    fail(r, "голос ответа не загрузился");
-    return false;
-  }
-  if (ss.mulawDown) Mulaw::decodeInPlace(pcm, off, got);
-  r.pcm = reinterpret_cast<int16_t *>(pcm);
-  r.samples = ss.mulawDown ? got : got / 2;
-  ss.gotBytes = got;
-  ss.inlineMs = millis() - t0;
+  // Голос читает pump() уже после того, как ответ отдан колонке: он звучит,
+  // пока скачивается
+  ss.audioLeft = pcmLen >= 2 ? pcmLen : 0;
   return true;
+}
+
+// Голос ответа из соединения — в поток, который уже играет. Возвращает
+// прочитанные байты; соединение пригодно дальше, только если прочитано всё.
+size_t pump(Session &ss, AudioStream *st) {
+  NetworkClient *s = ss.http().getStreamPtr();
+  static uint8_t chunk[1024];  // µ-law до раскодировки
+  auto *dst = reinterpret_cast<uint8_t *>(st->pcm);
+  const size_t total = ss.audioLeft;
+  size_t got = 0;
+  uint32_t last = millis();
+  while (got < total && !st->abandoned && millis() - last < 10000) {
+    const int a = s->available();
+    if (a > 0) {
+      size_t n;
+      if (ss.mulawDown) {
+        n = s->readBytes(chunk, min({(size_t)a, sizeof(chunk), total - got}));
+        for (size_t k = 0; k < n; k++) st->pcm[got + k] = Mulaw::decode(chunk[k]);
+        got += n;
+        st->filled = got;
+      } else {
+        n = s->readBytes(dst + got, min((size_t)a, total - got));
+        got += n;
+        st->filled = got / 2;
+      }
+      last = millis();
+    } else if (!s->connected()) {
+      break;
+    } else {
+      vTaskDelay(pdMS_TO_TICKS(2));
+    }
+  }
+  ss.audioLeft = total - got;
+  return got;
 }
 
 void markWorked(int target) {
@@ -555,9 +572,7 @@ bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   tm.llm = t["llm"] | -1;
   tm.reply = t["reply"] | -1;
   tm.tts = t["tts"] | -1;
-  if (r.pcm) {  // голос пришёл в том же ответе
-    tm.downloadMs = ss.inlineMs;
-    tm.downBytes = ss.gotBytes;
+  if (ss.audioLeft) {  // голос идёт в том же ответе — его прочитает pump()
     tm.mulawDown = ss.mulawDown;
     return true;
   }
@@ -577,7 +592,8 @@ void printTiming(const Timing &tm) {
   for (int v : {tm.stt, tm.rules, tm.llm, tm.reply, tm.tts}) server += v > 0 ? v : 0;
   const int net = max(0, (int)tm.postMs - server);
   auto part = [](int v) { return v < 0 ? String("—") : String(v); };
-  Console::printf("[SRV] ответ через %lu мс после фразы:\n", (unsigned long)(tm.postMs + tm.downloadMs));
+  Console::printf("[SRV] ответ через %lu мс после фразы, голос докачан ещё через %lu мс:\n",
+                  (unsigned long)tm.postMs, (unsigned long)tm.downloadMs);
   Console::printf("[SRV]   запрос %lu мс (%s): отправка %lu КБ%s и сеть ~%d мс, сервер %d мс "
                   "(распознавание %s, правила %s, LLM %s, текст %s, голос %s)\n",
                   (unsigned long)tm.postMs, tm.reused ? "открытое соединение" : "новое соединение",
@@ -630,8 +646,8 @@ void request(const Request &q) {
   Session &ss = *s_session;
   ss.ep = snapshot();
   ss.target = -1;
-  ss.inlineMs = 0;
-  ss.sentBytes = ss.gotBytes = 0;
+  ss.audioLeft = 0;
+  ss.sentBytes = 0;
   ss.mulawUp = ss.mulawDown = false;
   if (q.type == Type::Health) {
     health(ss);
@@ -671,33 +687,56 @@ void request(const Request &q) {
       break;
     }
   }
-  tm.postMs = millis() - t0 - ss.inlineMs;  // чтение голоса — отдельной строкой
+  tm.postMs = millis() - t0;
   tm.reused = ss.reused;
   tm.mulawUp = ss.mulawUp;
   if (ss.sentBytes) tm.upBytes = ss.sentBytes;
   if (ok) ok = parse(ss, resp, r, tm);
-  if (!ok) {  // голос мог уже прийти в ответе
+  // Голос в том же ответе — в поток: ответ уходит колонке сразу и звучит,
+  // пока скачивается
+  AudioStream *st = nullptr;
+  if (ok && ss.audioLeft) {
+    r.samples = ss.mulawDown ? ss.audioLeft : ss.audioLeft / 2;
+    st = AudioStream::create(r.samples);
+    if (st) {
+      r.stream = st;
+    } else {
+      fail(r, "нет памяти под голос ответа");
+      ok = false;
+    }
+  }
+  if (!ok) {
     free(r.pcm);
     r.pcm = nullptr;
     r.samples = 0;
   }
+  r.ok = ok;
+  if (stale(q.gen)) {  // отменили, пока шёл запрос: ответ не нужен
+    Backend::freeAudio(r);
+  } else {
+    if (ok) {
+      Console::printf("[SRV] %s: «%s» → %s «%s»\n", kTargetName[ss.target < 0 ? 0 : ss.target], r.text,
+                      r.intent, r.reply);
+    }
+    if (xQueueSend(s_results, &r, pdMS_TO_TICKS(1000)) != pdTRUE) Backend::freeAudio(r);
+  }
+  if (st) {
+    // Колонка уже знает ответ: следующую фразу можно ставить в очередь, она
+    // начнётся после загрузки (а запись — после того, как ответ доиграет)
+    s_active = false;
+    const uint32_t t1 = millis();
+    tm.downBytes = pump(ss, st);
+    tm.downloadMs = millis() - t1;
+    if (ss.audioLeft && !st->abandoned) Console::printf("[SRV] голос ответа оборвался\n");
+    st->finish();
+  }
   // Ответ не дочитан — в соединении остались его байты, дальше его не
   // использовать. Неудачный запрос post() уже закрыл сам.
   if (ss.target >= 0) {
-    if (ok) ss.done();
+    if (ok && !ss.audioLeft) ss.done();
     else ss.drop(ss.target);
   }
-  if (stale(q.gen)) {  // отменили, пока шёл запрос
-    free(r.pcm);
-    return;
-  }
-  r.ok = ok;
-  if (ok) {
-    Console::printf("[SRV] %s: «%s» → %s «%s»\n", kTargetName[ss.target < 0 ? 0 : ss.target], r.text, r.intent,
-                    r.reply);
-    printTiming(tm);
-  }
-  if (xQueueSend(s_results, &r, pdMS_TO_TICKS(1000)) != pdTRUE) free(r.pcm);
+  if (ok) printTiming(tm);
 }
 
 void process(const Request &q) {
@@ -823,6 +862,13 @@ bool Backend::say(const char *text) { return submit(Type::Say, jsonText("text", 
 void Backend::cancel() { s_gen++; }
 bool Backend::busy() { return s_active.load() || uxQueueMessagesWaiting(s_requests) > 0; }
 uint32_t Backend::generation() { return s_gen.load(); }
+
+void Backend::freeAudio(Result &r) {
+  free(r.pcm);
+  r.pcm = nullptr;
+  if (r.stream) r.stream->drop();
+  r.stream = nullptr;
+}
 
 bool Backend::poll(Result &out) { return s_results && xQueueReceive(s_results, &out, 0) == pdTRUE; }
 

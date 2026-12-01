@@ -1,5 +1,7 @@
 #pragma once
 
+#include "audio_stream.h"
+
 #include <Arduino.h>
 
 // Связь с сервером на MiniPC (docs/PROTOCOL.md). Все запросы выполняет
@@ -29,10 +31,16 @@ struct Result {
   int level;     // volume_set
   char note[64];  // reminder_set: о чём напомнить
   char tz[48];    // часовой пояс сервера (POSIX TZ) — колонка подстраивает свои часы
-  // голос ответа: PCM 16 кГц моно в PSRAM, владелец — получатель
+  // голос ответа: PCM 16 кГц моно в PSRAM, владелец — получатель. Либо pcm
+  // (уже скачан целиком), либо stream (ещё скачивается, получатель — его
+  // слушатель: AudioOut::playStream или freeAudio). samples — длина ответа.
   int16_t *pcm;
+  AudioStream *stream;
   size_t samples;
 };
+
+// Освободить голос ответа, который не будет проигран
+void freeAudio(Result &r);
 
 void begin();
 
