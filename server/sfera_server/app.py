@@ -71,6 +71,10 @@ def _load() -> None:
     print(f"[SFERA] версия {__version__}, модели загружены за {time.time() - t0:.0f} с: STT {CONFIG.stt_model}, TTS "
           f"{CONFIG.tts_speaker}, LLM {CONFIG.llm_model if llm else 'выключена'}"
           f"{'' if not llm or llm.available() else ' (недоступна: ' + CONFIG.llm_url + ')'}", flush=True)
+    if llm:
+        # Модель — в память сразу, в фоне: сервер отвечает на команды по
+        # правилам, не дожидаясь её загрузки
+        threading.Thread(target=llm.warm, name="llm-warm", daemon=True).start()
 
 
 def _store_audio(pcm: bytes) -> str | None:

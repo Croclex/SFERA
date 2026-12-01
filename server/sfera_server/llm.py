@@ -6,6 +6,7 @@ LLM только извлекает поля (часы, минуты, город
 """
 
 import json
+import time
 from datetime import datetime
 
 import httpx
@@ -75,6 +76,26 @@ class Llm:
                        timeout=120)
         except Exception as e:
             print(f"[LLM] смена модели: {e}", flush=True)
+
+    def warm(self, attempts: int = 30, pause: float = 10.0) -> bool:
+        """Загрузить модель в память при запуске сервера, чтобы первый вопрос
+        после перезагрузки MiniPC не ждал её загрузки с диска. Ollama после
+        перезагрузки может подняться позже контейнера — поэтому повторы
+        (по умолчанию до 5 минут). Запрос без prompt только загружает модель."""
+        for i in range(attempts):
+            t0 = time.time()
+            try:
+                r = httpx.post(f"{self.url}/api/generate", json={"model": self.model, "keep_alive": self.keep_alive},
+                               timeout=300)
+                r.raise_for_status()
+                print(f"[LLM] {self.model} загружена в память за {time.time() - t0:.0f} с", flush=True)
+                return True
+            except Exception as e:
+                if i + 1 < attempts:
+                    time.sleep(pause)
+                else:
+                    print(f"[LLM] не удалось загрузить {self.model} заранее: {e}", flush=True)
+        return False
 
     def available(self) -> bool:
         try:
