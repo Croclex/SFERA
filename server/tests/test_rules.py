@@ -132,6 +132,7 @@ def test_time_date_volume_music():
     ("Тише.", "volume_down", 1),
     ("Еще тише. Тише.", "volume_down", 2),
     ("сделай потише", "volume_down", 1),
+    ("Сделай тиши.", "volume_down", 1),
     ("убавь звук", "volume_down", 1),
     ("уменьши громкость на три", "volume_down", 3),
 ])
