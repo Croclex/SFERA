@@ -35,7 +35,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from record_dataset import open_port, record  # noqa: E402
+from record_dataset import open_port, record, set_kws  # noqa: E402
 from sfera_cfg import RATE, ROOT, active_rms, frame_rms, load_commands, synth_classes, write_wav  # noqa: E402
 
 
@@ -112,6 +112,7 @@ def main() -> None:
         raise SystemExit("нечего записывать: все исходники уже переозвучены")
 
     ser = open_port(args.port, args.baud)
+    set_kws(ser, False)
     rec_s = args.rec_ms / 1000
     print(f"{len(jobs)} клипов, примерно {len(jobs) * (rec_s + 0.6) / 60:.0f} мин. Ctrl+C — остановить.\n")
 
@@ -168,6 +169,7 @@ def main() -> None:
     except KeyboardInterrupt:
         print()
     finally:
+        set_kws(ser, True)
         ser.close()
 
     print(f"\nсохранено {saved}, отброшено {rejected} → {args.out}/")

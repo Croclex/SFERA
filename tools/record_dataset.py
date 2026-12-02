@@ -16,6 +16,10 @@
   # фоновый шум без остановок: 40 клипов подряд
   python tools/record_dataset.py -p /dev/cu.wchusbserial110 -l noise -n 40 --auto
 
+  # живой проверочный набор: все классы из commands.yaml по очереди, скрипт
+  # подсказывает фразу перед каждым клипом → dataset_live/
+  .venv-tts/bin/python tools/record_dataset.py -p /dev/cu.usbmodem1101 --live
+
 Нужен pyserial. Он уже есть в Python от PlatformIO:
   ~/.platformio/penv/bin/python tools/record_dataset.py ...
 """
@@ -24,6 +28,7 @@ import argparse
 import array
 import datetime
 import os
+import random
 import sys
 import time
 import wave
@@ -65,6 +70,15 @@ def read_line(ser: "serial.Serial", deadline: float) -> bytes:
     raise TimeoutError("нет ответа от платы")
 
 
+def set_kws(ser: "serial.Serial", on: bool) -> None:
+    """Распознавание на плате вкл/выкл: пока пишется датасет, записанное
+    «Привет, Сфера» не должно будить колонку (её ответ попал бы в клипы).
+    Старая прошивка команду не знает и просто её игнорирует."""
+    ser.write(b"kws on\n" if on else b"kws off\n")
+    time.sleep(0.3)
+    ser.reset_input_buffer()
+
+
 def record(ser: "serial.Serial", ms: int) -> tuple[int, bytes]:
     ser.reset_input_buffer()
     ser.write(f"rec {ms}\n".encode())
@@ -98,22 +112,205 @@ def peak_of(pcm: bytes) -> int:
     return max((abs(s) for s in samples), default=0)
 
 
+def check_level(label: str, peak: int) -> str:
+    if peak < 1000 and label not in ("noise", "_noise"):
+        return "  ⚠ очень тихо (проверьте микрофон или увеличьте усиление)"
+    if peak >= 32000:
+        return "  ⚠ перегруз (говорите тише или уменьшите усиление MIC_SHIFT)"
+    return ""
+
+
+def save_clip(out_dir: str, label: str, rate: int, pcm: bytes) -> str:
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    path = os.path.join(out_dir, f"{label}.{stamp}.wav")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return path
+
+
+# --- Живой проверочный набор ---------------------------------------------------
+
+LIVE_LOG = "phrases.tsv"  # файл → метка → фраза: что именно было сказано
+
+
+def display_phrases(phrases: list[str]) -> list[str]:
+    """Фразы для подсказки: без ударений «+» и конечной пунктуации, без
+    повторов («Стоп!» и «Стоп.» звучат одинаково)."""
+    out = []
+    for p in phrases:
+        t = p.replace("+", "").strip().rstrip(".!?").strip()
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def live_plan(cfg: dict, count: int, only: list[str] | None) -> list[tuple[str, str, int, list[str]]]:
+    """(метка, тип, сколько клипов, фразы) в порядке записи: wake word,
+    команды, unknown, в конце тишина."""
+    order = {"wake": 0, "local": 1, "negative": 2, "noise": 3}
+    items = []
+    for label, c in cfg["classes"].items():
+        if only and label not in only:
+            continue
+        n = count * int(c.get("weight", 1))
+        items.append((order.get(c["type"], 1), label, c["type"], n, display_phrases(c["phrases"])))
+    if only:
+        missing = set(only) - {i[1] for i in items}
+        if missing:
+            raise SystemExit(f"нет таких классов в commands.yaml: {', '.join(sorted(missing))}")
+    items.sort(key=lambda i: i[0])
+    return [(label, kind, n, ph) for _, label, kind, n, ph in items]
+
+
+def existing(out_dir: str, label: str) -> list[str]:
+    d = os.path.join(out_dir, label)
+    if not os.path.isdir(d):
+        return []
+    return sorted(f for f in os.listdir(d) if f.startswith(label + ".") and f.endswith(".wav"))
+
+
+def phrase_for(label: str, phrases: list[str], i: int) -> str:
+    """i-й клип класса. Фразы идут по кругу; у unknown — в перемешанном, но
+    постоянном порядке (после перезапуска продолжается та же очередь)."""
+    if not phrases:
+        return ""
+    if len(phrases) > 8:
+        rnd = random.Random(label)
+        phrases = phrases[:]
+        rnd.shuffle(phrases)
+    return phrases[i % len(phrases)]
+
+
+def log_phrase(out_dir: str, path: str, label: str, phrase: str) -> None:
+    with open(os.path.join(out_dir, LIVE_LOG), "a", encoding="utf-8") as f:
+        f.write(f"{os.path.basename(path)}\t{label}\t{phrase}\n")
+
+
+def unlog(out_dir: str, name: str) -> None:
+    log = os.path.join(out_dir, LIVE_LOG)
+    if not os.path.exists(log):
+        return
+    with open(log, encoding="utf-8") as f:
+        lines = [l for l in f if not l.startswith(name + "\t")]
+    with open(log, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+
+
+def run_live(ser: "serial.Serial", args) -> None:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from sfera_cfg import load_commands
+
+    only = [x.strip() for x in args.label.split(",")] if args.label else None
+    plan = live_plan(load_commands(), args.count, only)
+    out = args.out
+    total = sum(n for _, _, n, _ in plan)
+    done_before = sum(min(n, len(existing(out, l))) for l, _, n, _ in plan)
+    print(f"Живой набор → {out}/: {len(plan)} классов, {total} клипов"
+          + (f", уже записано {done_before}" if done_before else ""))
+    print("Перед каждым клипом — фраза, которую нужно сказать.\n"
+          "  Enter — записать (говорите сразу, на запись 2 с)\n"
+          "  r — переписать предыдущий клип   s — пропустить класс   q — выйти\n"
+          "Говорите как обычно: с разного расстояния, громче и тише.\n"
+          "Прервать можно в любой момент — следующий запуск продолжит с того же места.\n")
+
+    for label, kind, n, phrases in plan:
+        have = existing(out, label)
+        if len(have) >= n:
+            continue
+        out_dir = os.path.join(out, label)
+        print(f"=== {label}: {len(have)}/{n} ===")
+
+        if kind == "noise":
+            ans = input("Тишина: молчите, клипы пишутся подряд. Enter — начать, s — пропустить, q — выйти: ").strip().lower()
+            if ans == "q":
+                return
+            if ans == "s":
+                continue
+            for i in range(len(have), n):
+                time.sleep(args.pause)
+                rate, pcm = record(ser, args.ms)
+                path = save_clip(out_dir, label, rate, pcm)
+                log_phrase(out, path, label, "")
+                print(f"  [{i + 1}/{n}] пик {peak_of(pcm)}")
+            continue
+
+        if kind == "negative":
+            print("Похожие на команды фразы и обычная речь: колонка НЕ должна на них реагировать.")
+        last = None
+        i = len(have)
+        while i < n:
+            phrase = phrase_for(label, phrases, i)
+            ans = input(f"[{label} {i + 1}/{n}] скажите: «{phrase}»   Enter → ").strip().lower()
+            if ans == "q":
+                return
+            if ans == "s":
+                break
+            if ans == "r":
+                if last and os.path.exists(last):
+                    os.remove(last)
+                    unlog(out, os.path.basename(last))
+                    i -= 1
+                    last = None
+                    print("  предыдущий клип удалён, запишите его заново")
+                else:
+                    print("  переписать можно только последний клип этого класса")
+                continue
+            rate, pcm = record(ser, args.ms)
+            peak = peak_of(pcm)
+            last = save_clip(out_dir, label, rate, pcm)
+            log_phrase(out, last, label, phrase)
+            note = check_level(label, peak)
+            print(f"  ✓ пик {peak}{note}" + ("  (r — переписать)" if note else ""))
+            i += 1
+
+    done = sum(min(n, len(existing(out, l))) for l, _, n, _ in plan)
+    print(f"\nГотово: {done} из {total} клипов в {out}/"
+          + ("" if done >= total else ". Запустите снова, чтобы дописать остальное."))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-p", "--port", required=True, help="порт платы (pio device list)")
-    ap.add_argument("-l", "--label", required=True, help="метка класса: privet_sfera, migni, noise, unknown…")
-    ap.add_argument("-n", "--count", type=int, default=30, help="сколько клипов записать")
+    ap.add_argument("-l", "--label", help="метка класса: privet_sfera, migni, noise, unknown… "
+                    "(с --live — необязательно: только эти классы, через запятую)")
+    ap.add_argument("-n", "--count", type=int, help="сколько клипов записать (с --live — на класс, по умолчанию 12)")
     ap.add_argument("--ms", type=int, default=2000, help="длина клипа, мс (= окну модели!)")
     ap.add_argument("--baud", type=int, default=921600)
-    ap.add_argument("--out", default="dataset", help="папка датасета")
+    ap.add_argument("--out", help="папка датасета (по умолчанию dataset, с --live — dataset_live)")
     ap.add_argument("--auto", action="store_true", help="без Enter между клипами (для шума)")
     ap.add_argument("--pause", type=float, default=0.3, help="пауза между клипами в --auto, с")
+    ap.add_argument("--live", action="store_true", help="живой проверочный набор: все классы по очереди с подсказкой фразы")
     args = ap.parse_args()
 
-    out_dir = os.path.join(args.out, args.label)
-    os.makedirs(out_dir, exist_ok=True)
-    ser = open_port(args.port, args.baud)
+    if args.live:
+        args.count = args.count or 12
+        args.out = args.out or "dataset_live"
+    else:
+        if not args.label:
+            ap.error("нужна метка -l (или --live для всего набора)")
+        args.count = args.count or 30
+        args.out = args.out or "dataset"
 
+    ser = open_port(args.port, args.baud)
+    set_kws(ser, False)
+    try:
+        if args.live:
+            run_live(ser, args)
+        else:
+            run_single(ser, args)
+    except (KeyboardInterrupt, EOFError):
+        print()
+    finally:
+        set_kws(ser, True)
+        ser.close()
+
+
+def run_single(ser: "serial.Serial", args) -> None:
+    out_dir = os.path.join(args.out, args.label)
     print(f"Метка '{args.label}', {args.count} клипов по {args.ms} мс → {out_dir}/")
     if not args.auto:
         print("Нажимайте Enter и сразу говорите фразу. Ctrl+C — выход.\n")
@@ -125,30 +322,13 @@ def main() -> None:
                 time.sleep(args.pause)
             else:
                 input(f"[{saved + 1}/{args.count}] Enter → говорите… ")
-
             rate, pcm = record(ser, args.ms)
             peak = peak_of(pcm)
-            note = ""
-            if peak < 1000 and args.label not in ("noise", "_noise"):
-                note = "  ⚠ очень тихо (проверьте микрофон или увеличьте усиление)"
-            elif peak >= 32000:
-                note = "  ⚠ перегруз (говорите тише или уменьшите усиление MIC_SHIFT)"
-
-            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            path = os.path.join(out_dir, f"{args.label}.{stamp}.wav")
-            with wave.open(path, "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(rate)
-                w.writeframes(pcm)
+            path = save_clip(out_dir, args.label, rate, pcm)
             saved += 1
-            print(f"  сохранено {os.path.basename(path)}  пик {peak}{note}")
-    except KeyboardInterrupt:
-        print()
+            print(f"  сохранено {os.path.basename(path)}  пик {peak}{check_level(args.label, peak)}")
     finally:
-        ser.close()
-
-    print(f"Готово: {saved} файлов в {out_dir}/")
+        print(f"Готово: {saved} файлов в {out_dir}/")
 
 
 if __name__ == "__main__":

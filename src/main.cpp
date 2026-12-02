@@ -32,6 +32,11 @@ static uint32_t s_loopMaxGap = 0;  // самая долгая пауза loop(),
 // Запись звука для датасета: `rec <мс>` → "#WAV <rate> <bytes>\n" + PCM s16le + "\n#END\n"
 // Читается скриптом tools/record_dataset.py
 // ---------------------------------------------------------------------------
+// `kws off`: распознавание выключено, пока пишется датасет (tools/
+// replay_record.py, record_dataset.py) — иначе записанное «Привет, Сфера»
+// будит колонку, и её ответ попадает в следующие клипы
+static bool s_kwsOff = false;
+
 static void recordClip(uint32_t ms) {
   if (ms == 0 || ms > REC_MAX_MS) {
     Console::printf("#ERR длина 1..%d мс\n", REC_MAX_MS);
@@ -57,7 +62,7 @@ static void recordClip(uint32_t ms) {
   Console::endTransfer();
 
   free(buf);
-  Detector::setPaused(false);
+  Detector::setPaused(s_kwsOff);
   Led::setMode(Led::Mode::Idle);
   // Состояние автомата не меняли — восстановим цвет по нему
   if (strcmp(Assistant::stateName(), "LISTENING") == 0) Led::setMode(Led::Mode::Listening);
@@ -127,6 +132,7 @@ static void printHelp() {
       "  trig [clear]  — выгрузить звук последних всплесков (tools/dump_triggers.py)\n"
       "  trig drop     — забыть сохранённые всплески (перед тихой сессией)\n"
       "  rec <мс>      — записать клип (для tools/record_dataset.py)\n"
+      "  kws off|on    — выключить/включить распознавание на время записи датасета\n"
       "  wifi <сеть> <пароль> — подключиться к Wi-Fi (имя с пробелами — в кавычках)\n"
       "  wifi off      — забыть сеть\n"
       "  wifi scan     — какие сети 2,4 ГГц видит плата\n"
@@ -311,6 +317,11 @@ static void handleLine(char *line) {
   }
   else if (!strcmp(line, "dbg")) Console::printf("[DBG] %s\n", Detector::toggleDebug() ? "вкл" : "выкл");
   else if (!strcmp(line, "rec") && arg) recordClip(strtoul(arg, nullptr, 10));
+  else if (!strcmp(line, "kws") && arg && (!strcmp(arg, "off") || !strcmp(arg, "on"))) {
+    s_kwsOff = !strcmp(arg, "off");
+    Detector::setPaused(s_kwsOff);
+    Console::printf("[KWS] распознавание %s\n", s_kwsOff ? "выключено (запись датасета)" : "включено");
+  }
   else if (!strcmp(line, "cls") && arg) classifyFromSerial(strtoul(arg, nullptr, 10));
   else if (!strcmp(line, "trig") && arg && !strcmp(arg, "drop")) Detector::dropCaptures();
   else if (!strcmp(line, "trig")) Detector::dumpCaptures(arg && !strcmp(arg, "clear"));

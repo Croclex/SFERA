@@ -215,11 +215,11 @@ $PY tools/record_dataset.py -p $PORT -l unknown -n 80         # любые др�
    ```bash
    .venv-tts/bin/python tools/replay_record.py -p /dev/cu.usbmodem1101 --volume 0.4
    ```
-4. **Живой тестовый набор.** По 10–15 клипов на класс вашим голосом. В обучение он **не загружается**, только для проверки:
+4. **Живой тестовый набор.** По 12 клипов на класс вашим голосом (≈ 20 мин). Скрипт идёт по всем классам из `commands.yaml` и перед каждым клипом показывает фразу; `r` переписывает предыдущий клип, после выхода запуск продолжает с того же места. Результат в `dataset_live/`, какая фраза в каком файле — в `dataset_live/phrases.tsv`. В обучение набор **не загружается**, только для проверки:
    ```bash
-   ~/.platformio/penv/bin/python tools/record_dataset.py -p $PORT -l bt_on -n 15 --out dataset_test
+   .venv-tts/bin/python tools/record_dataset.py -p $PORT --live
    ```
-5. Загрузите в Edge Impulse `dataset/`, `dataset_synth/` и `dataset_replay/` (Infer from filename), переобучите и проверьте модель на живом наборе: `tools/test_model.py ... dataset_test/*/*.wav`.
+5. Загрузите в Edge Impulse `dataset/`, `dataset_synth/` и `dataset_replay/` (Infer from filename), переобучите и проверьте модель на живом наборе: `tools/test_model.py -p $PORT dataset_live/*/*.wav`.
 
 Уровни громкости в аугментации и переозвучке рассчитаны на `MIC_SHIFT 12`. Если его поменять, перезапишите `dataset/` и пересоберите синтетику.
 

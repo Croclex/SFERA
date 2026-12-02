@@ -120,14 +120,15 @@ void detectorTask(void *) {
     if (s_debug) {
       // Отставание от микрофона: если растёт до размера буфера, инференс не успевает
       const uint32_t lagMs = (AudioIn::position() - cursor) * 1000 / AUDIO_SAMPLE_RATE;
-      char line[160];
-      int len = snprintf(line, sizeof(line), "[DBG] dsp %3d мс, nn %3d мс, lag %4lu мс |", result.timing.dsp,
-                         result.timing.classification, (unsigned long)lagMs);
-      for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT && len < (int)sizeof(line) - 24; i++) {
-        len += snprintf(line + len, sizeof(line) - len, " %s %.2f", result.classification[i].label,
-                        result.classification[i].value);
+      // Строка целиком под замком: 17 классов не влезают в буфер Console::printf
+      Console::lock();
+      Serial.printf("[DBG] dsp %3d мс, nn %3d мс, lag %4lu мс |", result.timing.dsp,
+                    result.timing.classification, (unsigned long)lagMs);
+      for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT; i++) {
+        Serial.printf(" %s %.2f", result.classification[i].label, result.classification[i].value);
       }
-      Console::printf("%s\n", line);
+      Serial.print("\n");
+      Console::unlock();
     }
 
     // Каждый всплеск выше порога сохраняем для выгрузки (`trig`), даже если он
@@ -255,13 +256,15 @@ void Detector::classifyClip(const int16_t *samples, size_t n) {
   if (err != EI_IMPULSE_OK) {
     Console::printf("#CLS ERR %d\n", (int)err);
   } else {
-    char line[160];
-    int len = snprintf(line, sizeof(line), "#CLS");
-    for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT && len < (int)sizeof(line) - 24; i++) {
-      len += snprintf(line + len, sizeof(line) - len, " %s=%.3f", result.classification[i].label,
-                      result.classification[i].value);
+    // Строка целиком под замком: 17 классов не влезают в буфер Console::printf
+    Console::lock();
+    Serial.printf("#TIME dsp %d мс, nn %d мс\n", result.timing.dsp, result.timing.classification);
+    Serial.print("#CLS");
+    for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT; i++) {
+      Serial.printf(" %s=%.3f", result.classification[i].label, result.classification[i].value);
     }
-    Console::printf("%s\n", line);
+    Serial.print("\n");
+    Console::unlock();
   }
 
   free(buf);

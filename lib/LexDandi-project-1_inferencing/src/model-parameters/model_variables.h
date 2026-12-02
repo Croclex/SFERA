@@ -47,7 +47,7 @@
 #include "edge-impulse-sdk/classifier/inferencing_engines/engines.h"
 #include "edge-impulse-sdk/classifier/postprocessing/ei_postprocessing_common.h"
 
-const char* ei_classifier_inferencing_categories_1160393_1[] = { "migni", "noise", "privet_sfera", "unknown" };
+const char* ei_classifier_inferencing_categories_1160393_1[] = { "bt_off", "bt_on", "cancel_alarm", "cancel_timer", "date", "migni", "noise", "privet_sfera", "snooze", "stop", "time", "timer_left", "unknown", "volume_down", "volume_up", "weather_now", "weather_tomorrow" };
 
 ei_dsp_named_axis_t ei_dsp_config_1160393_6_named_axes[] = {
     { .name = "Signal", .axis = 0 }
@@ -153,7 +153,7 @@ const ei_impulse_t impulse_1160393_1 = {
     .project_name = "LexDandi-project-1",
     .impulse_id = 1,
     .impulse_name = "Impulse #1",
-    .deploy_version = 9,
+    .deploy_version = 10,
 
     .nn_input_frame_size = 1287,
     .raw_sample_count = 32000,
@@ -184,7 +184,7 @@ const ei_impulse_t impulse_1160393_1 = {
     .slices_per_model_window = 4,
 
     .has_anomaly = EI_ANOMALY_TYPE_UNKNOWN,
-    .label_count = 4,
+    .label_count = 17,
     .categories = ei_classifier_inferencing_categories_1160393_1,
     .results_type = EI_CLASSIFIER_TYPE_CLASSIFICATION,
     .freeform_outputs_size = freeform_outputs_1160393_1_size,

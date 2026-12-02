@@ -19,9 +19,7 @@
 #ifdef CONFIG_IDF_TARGET_ESP32P4
 #define ARCH_ESP32_P4 1
 #endif
-#ifdef CONFIG_IDF_TARGET_ESP32S3
-#define ARCH_ESP32_S3 1
-#endif
+/* SFERA: ассемблерные ядра ESP32-S3 отключены (scripts/ei_detect.py) */
 #ifdef CONFIG_IDF_TARGET_ESP32
 #define ARCH_ESP32 1
 #endif
