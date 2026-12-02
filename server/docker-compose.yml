@@ -16,7 +16,7 @@ services:
     environment:
       SFERA_KEY: ${SFERA_KEY:-}
       SFERA_TZ: ${SFERA_TZ:-Asia/Tbilisi}
-      SFERA_CITY: ${SFERA_CITY:-Тбилиси}
+      SFERA_CITY: ${SFERA_CITY:-Батуми}
       SFERA_STT_MODEL: ${SFERA_STT_MODEL:-small}
       SFERA_STT_PROMPT: ${SFERA_STT_PROMPT:-}
       SFERA_LLM: ${SFERA_LLM:-1}

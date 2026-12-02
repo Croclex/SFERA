@@ -49,39 +49,39 @@
 
 const char* ei_classifier_inferencing_categories_1160393_1[] = { "bt_off", "bt_on", "cancel_alarm", "cancel_timer", "date", "migni", "noise", "privet_sfera", "snooze", "stop", "time", "timer_left", "unknown", "volume_down", "volume_up", "weather_now", "weather_tomorrow" };
 
-ei_dsp_named_axis_t ei_dsp_config_1160393_6_named_axes[] = {
+ei_dsp_named_axis_t ei_dsp_config_1160393_9_named_axes[] = {
     { .name = "Signal", .axis = 0 }
 };
-size_t ei_dsp_config_1160393_6_named_axes_size = 1;
-EI_CLASSIFIER_DSP_AXES_INDEX_TYPE ei_dsp_config_1160393_6_axes[] = { 0 };
-const uint32_t ei_dsp_config_1160393_6_axes_size = 1;
-ei_dsp_config_mfcc_t ei_dsp_config_1160393_6 = {
-    6, // uint32_t blockId
+size_t ei_dsp_config_1160393_9_named_axes_size = 1;
+EI_CLASSIFIER_DSP_AXES_INDEX_TYPE ei_dsp_config_1160393_9_axes[] = { 0 };
+const uint32_t ei_dsp_config_1160393_9_axes_size = 1;
+ei_dsp_config_mfcc_t ei_dsp_config_1160393_9 = {
+    9, // uint32_t blockId
     4, // int implementationVersion
     1, // int length of axes
-    ei_dsp_config_1160393_6_named_axes, // named axes
-    ei_dsp_config_1160393_6_named_axes_size, // size of the named axes array
+    ei_dsp_config_1160393_9_named_axes, // named axes
+    ei_dsp_config_1160393_9_named_axes_size, // size of the named axes array
     13, // int num_cepstral
     0.025f, // float frame_length
     0.02f, // float frame_stride
     32, // int num_filters
     512, // int fft_length
-    151, // int win_size
+    101, // int win_size
     80, // int low_frequency
-    0, // int high_frequency
+    8000, // int high_frequency
     0.98f, // float pre_cof
     1 // int pre_shift
 };
 
 const uint8_t ei_dsp_blocks_1160393_1_size = 1;
 ei_model_dsp_t ei_dsp_blocks_1160393_1[ei_dsp_blocks_1160393_1_size] = {
-    { // DSP block 6
-        6,
+    { // DSP block 9
+        9,
         1287, // output size
         &extract_mfcc_features, // DSP function pointer
-        (void*)&ei_dsp_config_1160393_6, // pointer to config struct
-        ei_dsp_config_1160393_6_axes, // array of offsets into the input stream, one for each axis
-        ei_dsp_config_1160393_6_axes_size, // number of axes
+        (void*)&ei_dsp_config_1160393_9, // pointer to config struct
+        ei_dsp_config_1160393_9_axes, // array of offsets into the input stream, one for each axis
+        ei_dsp_config_1160393_9_axes_size, // number of axes
         1, // version
         nullptr, // factory function
         nullptr, // data normalization config
@@ -110,7 +110,7 @@ ei_learning_block_config_tflite_graph_t ei_learning_block_config_1160393_7 = {
 };
 
 const uint8_t ei_learning_blocks_1160393_1_size = 1;
-const uint32_t ei_learning_block_1160393_7_inputs[1] = { 6 };
+const uint32_t ei_learning_block_1160393_7_inputs[1] = { 9 };
 const uint8_t ei_learning_block_1160393_7_inputs_size = 1;
 const ei_learning_block_t ei_learning_blocks_1160393_1[ei_learning_blocks_1160393_1_size] = {
     {
@@ -153,7 +153,7 @@ const ei_impulse_t impulse_1160393_1 = {
     .project_name = "LexDandi-project-1",
     .impulse_id = 1,
     .impulse_name = "Impulse #1",
-    .deploy_version = 10,
+    .deploy_version = 12,
 
     .nn_input_frame_size = 1287,
     .raw_sample_count = 32000,

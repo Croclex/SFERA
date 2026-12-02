@@ -164,19 +164,21 @@ void detectorTask(void *) {
     // Подтверждение: метка должна держаться выше порога несколько шагов подряд
     // (WAKE_CONFIRM_STEPS). Работает, только если модель держит оценку на
     // соседних шагах.
+    const bool isWake = strcmp(label, WAKE_LABEL) == 0;
+    const float threshold = isWake ? WAKE_THRESHOLD : DETECT_THRESHOLD;
     for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT; i++) {
-      if (i == best && conf >= DETECT_THRESHOLD) {
+      if (i == best && conf >= threshold) {
         if (streak[i] < 255) streak[i]++;
       } else {
         streak[i] = 0;
       }
     }
-    const uint8_t need = strcmp(label, WAKE_LABEL) == 0 ? WAKE_CONFIRM_STEPS : 1;
-    if (conf >= DETECT_THRESHOLD && !isIgnored(label) && streak[best] == need - 1 && need > 1) {
+    const uint8_t need = isWake ? WAKE_CONFIRM_STEPS : 1;
+    if (conf >= threshold && !isIgnored(label) && streak[best] == need - 1 && need > 1) {
       Console::printf("[EI] '%s' %.2f — жду подтверждения на следующем шаге\n", label, conf);
     }
 
-    if (conf >= DETECT_THRESHOLD && !isIgnored(label) && streak[best] >= need) {
+    if (conf >= threshold && !isIgnored(label) && streak[best] >= need) {
       // Пауза своя для каждой метки: хвост фразы в окне не должен срабатывать
       // повторно, даже если между ними была другая метка (wake → команда → wake)
       const bool sameReady = labelLastMs[best] == 0 || now - labelLastMs[best] >= DETECT_SAME_COOLDOWN_MS;

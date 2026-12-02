@@ -18,7 +18,7 @@ class Config:
     # Ключ доступа: если задан, каждый запрос должен нести заголовок X-Sfera-Key
     # (обязательно, когда сервер опубликован в интернет через Tailscale Funnel)
     key: str = _env("SFERA_KEY", "")
-    city: str = _env("SFERA_CITY", "Тбилиси")
+    city: str = _env("SFERA_CITY", "Батуми")
     models_dir: str = _env("SFERA_MODELS_DIR", os.path.join(os.path.dirname(__file__), "..", "models"))
     # Распознавание речи (faster-whisper): tiny, base, small, medium, large-v3-turbo
     stt_model: str = _env("SFERA_STT_MODEL", "small")

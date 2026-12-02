@@ -173,13 +173,16 @@ def existing(out_dir: str, label: str) -> list[str]:
     return sorted(f for f in os.listdir(d) if f.startswith(label + ".") and f.endswith(".wav"))
 
 
-def phrase_for(label: str, phrases: list[str], i: int) -> str:
+def phrase_for(label: str, phrases: list[str], i: int, focus: set[str] | None = None, seed: str = "") -> str:
     """i-й клип класса. Фразы идут по кругу; у unknown — в перемешанном, но
-    постоянном порядке (после перезапуска продолжается та же очередь)."""
+    постоянном порядке (после перезапуска продолжается та же очередь).
+    Фразы из focus встречаются втрое чаще (слабые места модели)."""
     if not phrases:
         return ""
-    if len(phrases) > 8:
-        rnd = random.Random(label)
+    if focus:
+        phrases = [p for p in phrases for _ in range(3 if p.lower() in focus else 1)]
+    if len(phrases) > 8 and not focus:
+        rnd = random.Random(label + seed)  # своя очередь в каждой папке
         phrases = phrases[:]
         rnd.shuffle(phrases)
     return phrases[i % len(phrases)]
@@ -205,6 +208,7 @@ def run_live(ser: "serial.Serial", args) -> None:
     from sfera_cfg import load_commands
 
     only = [x.strip() for x in args.label.split(",")] if args.label else None
+    focus = {x.strip().lower() for x in args.focus.split(",")} if args.focus else None
     plan = live_plan(load_commands(), args.count, only)
     out = args.out
     total = sum(n for _, _, n, _ in plan)
@@ -243,7 +247,8 @@ def run_live(ser: "serial.Serial", args) -> None:
         last = None
         i = len(have)
         while i < n:
-            phrase = phrase_for(label, phrases, i)
+            phrase = phrase_for(label, phrases, i, focus if kind != "negative" else None,
+                                "" if out == "dataset_live" else out)
             ans = input(f"[{label} {i + 1}/{n}] скажите: «{phrase}»   Enter → ").strip().lower()
             if ans == "q":
                 return
@@ -284,6 +289,7 @@ def main() -> None:
     ap.add_argument("--auto", action="store_true", help="без Enter между клипами (для шума)")
     ap.add_argument("--pause", type=float, default=0.3, help="пауза между клипами в --auto, с")
     ap.add_argument("--live", action="store_true", help="живой проверочный набор: все классы по очереди с подсказкой фразы")
+    ap.add_argument("--focus", help="с --live: эти фразы втрое чаще, через запятую («Отбой,Тише»)")
     args = ap.parse_args()
 
     if args.live:
