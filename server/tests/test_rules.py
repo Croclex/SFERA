@@ -120,6 +120,28 @@ def test_time_date_volume_music():
     assert p("Сколько сейчас времени?") == ("time", {})
     assert p("какое сегодня число") == ("date", {})
     assert p("громкость пять") == ("volume_set", {"level": 5})
+
+
+@pytest.mark.parametrize("text, intent, steps", [
+    ("Громче.", "volume_up", 1),
+    ("Сделай погромче", "volume_up", 1),
+    ("Громче. Громче. Громче.", "volume_up", 3),
+    ("громче на два", "volume_up", 2),
+    ("прибавь звук", "volume_up", 1),
+    ("увеличь громкость", "volume_up", 1),
+    ("Тише.", "volume_down", 1),
+    ("Еще тише. Тише.", "volume_down", 2),
+    ("сделай потише", "volume_down", 1),
+    ("убавь звук", "volume_down", 1),
+    ("уменьши громкость на три", "volume_down", 3),
+])
+def test_volume_step(text, intent, steps):
+    assert p(text) == (intent, {"steps": steps})
+
+
+def test_volume_step_not_matched():
+    assert p("тихо") == ("bye", {"thanks": False})  # «тихо» — конец разговора, не громкость
+    assert p("громче или тише") is None
     assert p("поставь музыку queen") == ("music_play", {"query": "queen"})
     assert p("включи песню группы кино") == ("music_play", {"query": "группы кино"})
 

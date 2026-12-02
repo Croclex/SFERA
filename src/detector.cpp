@@ -14,13 +14,26 @@ namespace {
 QueueHandle_t s_events = nullptr;
 std::atomic<bool> s_paused{false};
 std::atomic<bool> s_debug{false};
+std::atomic<uint32_t> s_processedPos{0};
 
-void post(const char *label, float confidence, bool simulated) {
+// История шагов модели: конец окна и оценка класса noise. По ней Assistant
+// решает, была ли во фразе речь или только фон.
+struct Step {
+  uint32_t endPos;
+  float noise;
+};
+constexpr size_t kSteps = 64;  // 32 с при шаге 500 мс
+Step s_steps[kSteps];
+size_t s_stepNext = 0;
+SemaphoreHandle_t s_stepMutex = nullptr;
+
+void post(const char *label, float confidence, bool simulated, uint32_t pos = 0) {
   if (!s_events) return;
   DetectionEvent ev{};
   strlcpy(ev.label, label, sizeof(ev.label));
   ev.confidence = confidence;
   ev.simulated = simulated;
+  ev.pos = pos;
   xQueueSend(s_events, &ev, 0);
 }
 }  // namespace
@@ -117,6 +130,15 @@ void detectorTask(void *) {
     const float conf = result.classification[best].value;
     const uint32_t now = millis();
 
+    float noise = 0;
+    for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT; i++) {
+      if (!strcmp(result.classification[i].label, "noise")) noise = result.classification[i].value;
+    }
+    xSemaphoreTake(s_stepMutex, portMAX_DELAY);
+    s_steps[s_stepNext] = {cursor, noise};
+    s_stepNext = (s_stepNext + 1) % kSteps;
+    xSemaphoreGive(s_stepMutex);
+
     if (s_debug) {
       // Отставание от микрофона: если растёт до размера буфера, инференс не успевает
       const uint32_t lagMs = (AudioIn::position() - cursor) * 1000 / AUDIO_SAMPLE_RATE;
@@ -163,11 +185,14 @@ void detectorTask(void *) {
         lastEventMs = now;
         labelLastMs[best] = now;
         strlcpy(lastLabel, label, sizeof(lastLabel));
-        post(label, conf, false);
+        post(label, conf, false, cursor);
       } else if (sameReady) {
         Console::printf("[EI] '%s' %.2f отброшено: пауза после '%s'\n", label, conf, lastLabel);
       }
     }
+    // После событий этого шага: Assistant решает по фразе, когда звук прошёл
+    // через модель, — событие о команде к этому моменту уже в очереди
+    s_processedPos = cursor;
   }
 }
 }  // namespace
@@ -204,6 +229,7 @@ void Detector::dumpCaptures(bool clear) {
 bool Detector::begin(QueueHandle_t events) {
   s_events = events;
   s_captureMutex = xSemaphoreCreateMutex();
+  s_stepMutex = xSemaphoreCreateMutex();
   Console::printf("[EI] модель: %s, окно %d мс, срез %d сэмплов, %d классов\n", EI_CLASSIFIER_PROJECT_NAME,
               (int)(EI_CLASSIFIER_RAW_SAMPLE_COUNT * 1000 / EI_CLASSIFIER_FREQUENCY), (int)EI_CLASSIFIER_SLICE_SIZE,
               (int)EI_CLASSIFIER_LABEL_COUNT);
@@ -224,6 +250,22 @@ bool Detector::begin(QueueHandle_t events) {
 }
 
 bool Detector::hasModel() { return true; }
+
+bool Detector::isNoise(uint32_t from, uint32_t to) {
+  const uint32_t window = EI_CLASSIFIER_RAW_SAMPLE_COUNT;
+  bool any = false, noise = true;
+  xSemaphoreTake(s_stepMutex, portMAX_DELAY);
+  for (const Step &s : s_steps) {
+    if (!s.endPos) continue;
+    // окно [endPos - window, endPos) задевает [from, to) (со знаком: счётчик
+    // позиций AudioIn переполняется)
+    if ((int32_t)(s.endPos - from) <= 0 || (int32_t)(s.endPos - window - to) >= 0) continue;
+    any = true;
+    if (s.noise < NOISE_DROP_SCORE) noise = false;
+  }
+  xSemaphoreGive(s_stepMutex);
+  return any && noise;
+}
 
 namespace {
 const int16_t *s_clip = nullptr;
@@ -290,6 +332,8 @@ bool Detector::begin(QueueHandle_t events) {
 
 bool Detector::hasModel() { return false; }
 
+bool Detector::isNoise(uint32_t, uint32_t) { return false; }
+
 void Detector::printLabels() { Console::printf("[EI] модели нет\n"); }
 
 void Detector::classifyClip(const int16_t *, size_t) { Console::printf("#CLS ERR модели нет\n"); }
@@ -301,6 +345,8 @@ void Detector::dropCaptures() {}
 #endif
 
 void Detector::setPaused(bool paused) { s_paused = paused; }
+
+uint32_t Detector::processedPos() { return s_processedPos.load(); }
 
 bool Detector::toggleDebug() {
   s_debug = !s_debug;

@@ -29,6 +29,7 @@ struct Result {
   char day[16];  // today / tomorrow / after_tomorrow
   int seconds;   // timer_set
   int level;     // volume_set
+  int steps;     // volume_up / volume_down: на сколько шагов
   char note[64];  // reminder_set: о чём напомнить
   char tz[48];    // часовой пояс сервера (POSIX TZ) — колонка подстраивает свои часы
   // голос ответа: PCM 16 кГц моно в PSRAM, владелец — получатель. Либо pcm
@@ -68,6 +69,30 @@ void cancel();
 bool busy();
 // Номер последнего запроса: Result.gen меньше — ответ устарел
 uint32_t generation();
+
+// Последняя запись фразы (listen). Записанная фраза ждёт решения Assistant
+// (decide): отправить на сервер или нет — короткую команду плата выполняет
+// сама, фон не отправляется.
+enum class PhraseState : uint8_t {
+  None,      // не было (или тишина, отмена)
+  Waiting,   // запись идёт, речи ещё нет
+  Speaking,  // человек говорит
+  Recorded,  // фраза записана, ждёт decide()
+  Sent,      // ушла на сервер
+  Dropped,   // не отправлена
+};
+struct PhraseInfo {
+  uint32_t gen;  // номер запроса listen()
+  PhraseState state;
+  uint32_t durMs;       // от Recorded: длина фразы (с 0,3 с до речи и 0,2 с после)
+  uint32_t endMs;       // от Recorded: millis() конца записи
+  uint32_t speechFrom;  // от Recorded: позиции AudioIn начала и конца речи
+  uint32_t speechTo;
+};
+PhraseInfo phrase();
+// Решение по записанной фразе gen. Без решения за PHRASE_DECIDE_TIMEOUT_MS
+// фраза уходит на сервер.
+void decide(uint32_t gen, bool send);
 
 // Готовый ответ. pcm в нём нужно отдать AudioOut::playBuffer или free().
 bool poll(Result &out);

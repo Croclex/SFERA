@@ -50,6 +50,19 @@ uint32_t s_localRetryAt = 0;
 std::atomic<uint32_t> s_gen{0};
 std::atomic<bool> s_active{false};
 
+// Запись фразы — для Assistant: решить, кто отвечает, плата или сервер
+std::atomic<uint32_t> s_capGen{0};
+std::atomic<uint8_t> s_capState{(uint8_t)Backend::PhraseState::None};
+std::atomic<uint32_t> s_capDurMs{0};
+std::atomic<uint32_t> s_capEndMs{0};
+std::atomic<uint32_t> s_capFrom{0};
+std::atomic<uint32_t> s_capTo{0};
+// Решение Assistant по записанной фразе: сначала код, потом номер запроса
+std::atomic<uint8_t> s_decSend{0};
+std::atomic<uint32_t> s_decGen{0};
+
+void setCapture(Backend::PhraseState st) { s_capState = (uint8_t)st; }
+
 bool stale(uint32_t gen) { return gen != s_gen.load(); }
 
 // Снимок настроек для одного запроса (меняются из loop())
@@ -90,6 +103,9 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
   }
 
   uint32_t cursor = AudioIn::position();
+  const uint32_t base = cursor;  // позиция AudioIn кадра 0
+  s_capGen = gen;
+  setCapture(Backend::PhraseState::Waiting);
   // Отметка для лога: до неё колонка ждала, пока доиграет её собственный звук
   Console::printf("[SRV] слушаю фразу…\n");
   float noise = 0, peak = 0, thr = VAD_MIN_RMS;
@@ -108,7 +124,7 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
 
     if (i < 5) {  // калибровка по первым 100 мс
       noise += rms / 5;
-      if (i == 4) noise = constrain(noise, 30.0f, 150.0f);
+      if (i == 4) noise = constrain(noise, 30.0f, (float)VAD_NOISE_MAX);
       continue;
     }
     thr = max(noise * VAD_FACTOR, (float)VAD_MIN_RMS);
@@ -118,6 +134,7 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
       if (loud) {
         if (++loudRun >= 3) {
           start = (int)i - 2;
+          setCapture(Backend::PhraseState::Speaking);
           speech = 3;
           quiet = 0;
           peak = rms;
@@ -134,7 +151,11 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
     }
 
     peak = max(peak, rms);
-    if (loud) {
+    // Конец речи: тише порога или намного тише пика речи. Второе — для шумной
+    // комнаты: фон у порога то и дело перескакивает его, и 0,8 с тишины подряд
+    // не набиралось — фраза писалась до UTT_MAX_MS
+    const bool speaking = loud && rms >= peak * VAD_END_REL;
+    if (speaking) {
       speech++;
       quiet = 0;
     } else {
@@ -144,6 +165,7 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
       if (speech * FRAME_MS >= UTT_MIN_SPEECH_MS) break;
       start = -1;  // короткий стук, а не речь — ждём дальше
       loudRun = 0;
+      setCapture(Backend::PhraseState::Waiting);
     }
     if (start >= 0 && (i - start) * FRAME_MS >= UTT_MAX_MS) break;
   }
@@ -157,7 +179,12 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
   const size_t last = min(i, i - quiet + 10);  // 200 мс тишины после речи
   from = first * FRAME;
   count = (last - first) * FRAME;
-  Console::printf("[SRV] фраза %.1f с (шум %.0f, порог %.0f, пик %.0f) → сервер\n",
+  s_capDurMs = count * 1000 / AUDIO_SAMPLE_RATE;
+  s_capEndMs = millis();
+  s_capFrom = base + start * FRAME;
+  s_capTo = base + (i - quiet + 1) * FRAME;
+  setCapture(Backend::PhraseState::Recorded);
+  Console::printf("[SRV] фраза %.1f с (шум %.0f, порог %.0f, пик %.0f)\n",
                   (float)count / AUDIO_SAMPLE_RATE, noise, thr, peak);
   return true;
 }
@@ -564,6 +591,7 @@ bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   strlcpy(r.day, s["day"] | "", sizeof(r.day));
   r.seconds = s["seconds"] | 0;
   r.level = s["level"] | 0;
+  r.steps = s["steps"] | 0;
   strlcpy(r.note, s["text"] | "", sizeof(r.note));
   strlcpy(r.tz, doc["tz"] | "", sizeof(r.tz));
   JsonObject t = doc["timing_ms"];
@@ -642,6 +670,18 @@ void finishWarm(Session &ss) {
 // Соединение (с TLS-контекстом в несколько КБ) — не на стеке задачи
 Session *s_session = nullptr;
 
+// Ждёт решения Assistant по записанной фразе. true — отправить на сервер.
+bool waitDecision(uint32_t gen) {
+  const uint32_t t0 = millis();
+  while (millis() - t0 < PHRASE_DECIDE_TIMEOUT_MS) {
+    if (stale(gen)) return false;
+    if (s_decGen.load() == gen) return s_decSend.load() != 0;
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  Console::printf("[SRV] решения по фразе нет — отправляю на сервер\n");
+  return true;
+}
+
 void request(const Request &q) {
   Session &ss = *s_session;
   ss.ep = snapshot();
@@ -666,12 +706,20 @@ void request(const Request &q) {
       int16_t *buf = nullptr;
       size_t from = 0, n = 0;
       startWarm(ss);  // TLS-рукопожатие — пока человек говорит
-      if (capture(q.gen, r, buf, from, n)) {
+      if (capture(q.gen, r, buf, from, n) && !waitDecision(q.gen)) {
+        setCapture(Backend::PhraseState::Dropped);
+        free(buf);
+        return;  // короткую команду плата выполнила сама, или это был фон
+      }
+      if (n) {
+        setCapture(Backend::PhraseState::Sent);
         finishWarm(ss);
         t0 = millis();  // время ответа считаем от конца фразы, а не от начала записи
         tm.upBytes = n * sizeof(int16_t);
         ok = post(ss, "/v1/utterance", "application/octet-stream", reinterpret_cast<uint8_t *>(buf + from),
                   n * sizeof(int16_t), resp, r, true);
+      } else {
+        setCapture(Backend::PhraseState::None);  // тишина, отмена или ошибка
       }
       free(buf);
       break;
@@ -712,6 +760,7 @@ void request(const Request &q) {
   }
   r.ok = ok;
   if (stale(q.gen)) {  // отменили, пока шёл запрос: ответ не нужен
+    if (ok) Console::printf("[SRV] ответ не нужен (отменён): «%s» → %s\n", r.text, r.intent);
     Backend::freeAudio(r);
   } else {
     if (ok) {
@@ -862,6 +911,22 @@ bool Backend::say(const char *text) { return submit(Type::Say, jsonText("text", 
 void Backend::cancel() { s_gen++; }
 bool Backend::busy() { return s_active.load() || uxQueueMessagesWaiting(s_requests) > 0; }
 uint32_t Backend::generation() { return s_gen.load(); }
+
+Backend::PhraseInfo Backend::phrase() {
+  PhraseInfo p;
+  p.gen = s_capGen.load();
+  p.state = (PhraseState)s_capState.load();
+  p.durMs = s_capDurMs.load();
+  p.endMs = s_capEndMs.load();
+  p.speechFrom = s_capFrom.load();
+  p.speechTo = s_capTo.load();
+  return p;
+}
+
+void Backend::decide(uint32_t gen, bool send) {
+  s_decSend = send ? 1 : 0;
+  s_decGen = gen;
+}
 
 void Backend::freeAudio(Result &r) {
   free(r.pcm);

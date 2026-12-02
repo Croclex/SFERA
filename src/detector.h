@@ -8,6 +8,8 @@ struct DetectionEvent {
   char label[32];
   float confidence;
   bool simulated;  // подано вручную через Serial
+  uint32_t pos;    // позиция AudioIn конца окна модели (по ней событие
+                   // относится к записанной фразе); 0 у simulated
 };
 
 namespace Detector {
@@ -41,4 +43,11 @@ void inject(const char *label);
 
 // Напечатать метки классов модели
 void printLabels();
+
+// До какой позиции AudioIn звук уже прошёл через модель
+uint32_t processedPos();
+
+// Весь ли звук [from, to) модель считала фоном (класс noise на всех окнах,
+// которые его задевают). false, если таких окон в истории нет.
+bool isNoise(uint32_t from, uint32_t to);
 }  // namespace Detector

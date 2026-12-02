@@ -13,6 +13,9 @@ struct Command {
   const char *label;
   const char *phrase;
   uint32_t (*run)();
+  // Ответ всё равно даёт сервер (погода): фраза уходит на сервер целиком,
+  // он поймёт и город, и день
+  bool viaServer = false;
 };
 
 namespace Commands {

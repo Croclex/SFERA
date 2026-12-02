@@ -137,6 +137,10 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
         return "Пожалуйста! Обращайтесь." if s.get("thanks") else "Хорошо, до связи!"
     if i == "volume_set":
         return f"Громкость {words(s['level'], 'f')}."
+    if i == "volume_up":
+        return "Сделала громче."
+    if i == "volume_down":
+        return "Сделала тише."
     if i == "music_play":
         return "Музыка пока не подключена."
     if i == "answer":

@@ -22,6 +22,16 @@ uint32_t s_deadline = 0;
 // Запись фразы для сервера идёт в этом сеансе (после wake word или
 // переспроса сервера). Номер запроса — чтобы узнать свой ответ.
 uint32_t s_phraseGen = 0;
+// Команда, которую модель узнала в записываемой фразе: выполнится, если
+// фраза окажется короткой (decidePhrase)
+DetectionEvent s_candidate;
+bool s_hasCandidate = false;
+// Фраза, по которой решение уже принято: поздние события из той же речи
+// (модель узнаёт команду ~через 1 с после её конца) не нужны
+uint32_t s_decidedGen = 0;
+// Начать запись следующей фразы, как только освободится связь с сервером
+// (отброшенная фраза ещё доделывает свой запрос)
+bool s_wantPhrase = false;
 
 void enterListening(uint32_t now, uint32_t extraMs = 0) {
   s_state = State::Listening;
@@ -32,20 +42,119 @@ void enterListening(uint32_t now, uint32_t extraMs = 0) {
 void enterWaitWake() {
   s_state = State::WaitWake;
   s_phraseGen = 0;
+  s_hasCandidate = false;
   Led::setMode(Led::Mode::Idle);
 }
 
-// Начать запись фразы для сервера (если он задан и есть Wi-Fi)
+// Начать запись фразы (если сервер задан и есть Wi-Fi). Без сервера плата
+// выполняет команды модели сразу, как только их узнала.
 void startPhrase() {
+  s_hasCandidate = false;
+  s_wantPhrase = false;
   if (Backend::listen()) {
     s_phraseGen = Backend::generation();
-    Console::printf("[ASR] говорите — фраза уйдёт на сервер\n");
+    Console::printf("[ASR] говорите\n");
   } else {
     s_phraseGen = 0;
   }
 }
 
 bool phraseActive() { return s_phraseGen && s_phraseGen == Backend::generation() && Backend::busy(); }
+
+void runCommand(const Command *cmd, const DetectionEvent &ev) {
+  const char *src = ev.simulated ? " (serial)" : "";
+  // Локальная команда важнее фразы для сервера: та же речь уже понята
+  if (phraseActive()) Backend::cancel();
+  s_phraseGen = 0;
+
+  // Любая распознанная после wake word команда — короткая белая вспышка
+  const uint32_t flashMs = Led::flash();
+
+  if (!cmd) {
+    Console::printf("[ASR] '%s' %.2f%s — нет такой команды\n", ev.label, ev.confidence, src);
+    AudioOut::playError();
+    return;
+  }
+
+  Console::printf("[CMD] «%s» (%s %.2f)%s\n", cmd->phrase, cmd->label, ev.confidence, src);
+  AudioOut::playOk();
+  const uint32_t gen0 = Backend::generation();
+  const uint32_t busyMs = cmd->run();  // мигания команды начнутся после вспышки
+  // «Стоп», «Хватит», «Отбой» — прервать звук и закончить разговор
+  if (!strcmp(cmd->label, "stop")) {
+    Console::printf("[ASR] конец разговора → жду wake word\n");
+    AudioOut::playTimeout();
+    enterWaitWake();
+    return;
+  }
+  enterListening(millis(), flashMs + busyMs);
+  // Следующая фраза, если команда сама не ждёт ответа сервера (погода, остаток
+  // таймера): новый запрос отменил бы её, а запись начнётся после ответа
+  if (Backend::generation() == gen0) s_wantPhrase = true;
+  Console::printf("[ASR] жду следующую команду %d с\n", LISTEN_WINDOW_MS / 1000);
+}
+
+// Записанная фраза: выполнить на плате, отправить на сервер или выбросить.
+// Решаем, когда модель просмотрела фразу целиком (событие о команде приходит
+// позже конца речи).
+//   модель не узнала команду и слышит фон  → никуда
+//   длиннее команды                        → сервер
+//   модель узнала команду                  → плата (погода — сервер: поймёт город)
+//   не узнана, но речь                     → сервер
+void decidePhrase() {
+  if (!s_phraseGen || s_decidedGen == s_phraseGen) return;
+  const Backend::PhraseInfo p = Backend::phrase();
+  if (p.gen != s_phraseGen) return;
+  // Детектор речи сбросил звук как слишком короткий и ждёт дальше, а модель
+  // уверенно узнала в нём команду — не ждать конца окна записи
+  if (p.state == Backend::PhraseState::Waiting && s_hasCandidate &&
+      s_candidate.confidence >= LOCAL_FALLBACK_CONF &&
+      (int32_t)(Detector::processedPos() - s_candidate.pos) >= (int32_t)(PHRASE_SEEN_MS * AUDIO_SAMPLE_RATE / 1000)) {
+    const DetectionEvent cand = s_candidate;
+    s_hasCandidate = false;
+    s_decidedGen = p.gen;
+    Console::printf("[ASR] фраза короче детектора речи, модель узнала '%s' → плата\n", cand.label);
+    runCommand(Commands::find(cand.label), cand);  // отменит запись
+    return;
+  }
+  if (p.state != Backend::PhraseState::Recorded) return;
+  const bool seen = (int32_t)(Detector::processedPos() - p.speechTo) >=
+                    (int32_t)(PHRASE_SEEN_MS * AUDIO_SAMPLE_RATE / 1000);
+  if (!seen && (int32_t)(millis() - p.endMs) < PHRASE_SEEN_TIMEOUT_MS) return;
+
+  s_decidedGen = p.gen;
+  const float sec = p.durMs / 1000.0f;
+  // Команда относится к фразе, если окно модели закончилось после начала речи
+  const bool hasCmd = s_hasCandidate && (int32_t)(s_candidate.pos - p.speechFrom) > 0;
+  const DetectionEvent cand = s_candidate;
+  s_hasCandidate = false;
+  const Command *cmd = hasCmd ? Commands::find(cand.label) : nullptr;
+
+  if (!cmd && Detector::isNoise(p.speechFrom, p.speechTo)) {
+    Console::printf("[ASR] фраза %.1f с — фон, а не речь → не отправляю\n", sec);
+    Backend::decide(p.gen, false);
+    s_wantPhrase = true;  // окно ожидания продолжается — слушаем дальше
+    return;
+  }
+  if (p.durMs > LOCAL_CMD_MAX_MS) {
+    Console::printf("[ASR] фраза %.1f с — длиннее команды → сервер\n", sec);
+    Backend::decide(p.gen, true);
+    return;
+  }
+  if (cmd && cmd->viaServer) {
+    Console::printf("[ASR] фраза %.1f с — «%s» → сервер (поймёт город и день)\n", sec, cmd->phrase);
+    Backend::decide(p.gen, true);
+    return;
+  }
+  if (cmd) {
+    Console::printf("[ASR] фраза %.1f с — команда '%s' → плата, на сервер не отправляю\n", sec, cand.label);
+    Backend::decide(p.gen, false);
+    runCommand(cmd, cand);
+    return;
+  }
+  Console::printf("[ASR] фраза %.1f с — команда не узнана → сервер\n", sec);
+  Backend::decide(p.gen, true);
+}
 
 void handle(const DetectionEvent &ev, uint32_t now) {
   const char *src = ev.simulated ? " (serial)" : "";
@@ -66,7 +175,7 @@ void handle(const DetectionEvent &ev, uint32_t now) {
   }
 
   // Wake word во время звонка (в любом состоянии): звонок замолкает, колонка
-  // ждёт «стоп», «отбой» или «отложи» — их пока распознаёт только сервер.
+  // ждёт «стоп», «отбой» или «отложи».
   // Если ничего не сказать, звонок выключится вместе с окном ожидания.
   if (isWake && Alarms::ringing()) {
     Console::printf("[ASR] wake word во время звонка → пауза, жду «стоп» или «отложи»\n");
@@ -104,38 +213,43 @@ void handle(const DetectionEvent &ev, uint32_t now) {
     return;
   }
 
-  // Локальная команда важнее фразы для сервера: та же речь уже понята
-  if (phraseActive()) {
-    Console::printf("[ASR] локальная команда — фраза на сервер не нужна\n");
-    Backend::cancel();
-  }
-  s_phraseGen = 0;
-
-  // Любая распознанная после wake word команда — короткая белая вспышка
-  const uint32_t flashMs = Led::flash();
-
   const Command *cmd = Commands::find(ev.label);
-  if (!cmd) {
-    Console::printf("[ASR] '%s' %.2f%s — нет такой команды\n", ev.label, ev.confidence, src);
-    AudioOut::playError();
-    return;
+  if (!ev.simulated) {
+    const Backend::PhraseInfo p = Backend::phrase();
+    if (s_phraseGen && p.gen == s_phraseGen) {
+      // Запись идёт, а речи нет: модель узнала команду в хвосте собственного
+      // ответа колонки (окно модели 2 с захватывает звук до начала записи)
+      if (p.state == Backend::PhraseState::Waiting) {
+        Console::printf("[ASR] '%s' %.2f пропущено: речи не слышно — это хвост ответа колонки\n", ev.label,
+                        ev.confidence);
+        return;
+      }
+      // Фраза ушла на сервер, ответ ещё готовится: человек ждёт ответа, а
+      // модель в тишине и шуме иногда слышит «стоп» — не отменять запрос
+      if (p.state == Backend::PhraseState::Sent && phraseActive()) {
+        Console::printf("[ASR] '%s' %.2f пропущено: жду ответа сервера\n", ev.label, ev.confidence);
+        return;
+      }
+      // Фраза ещё пишется или ждёт решения: команда — кандидат
+      if (p.state == Backend::PhraseState::Speaking || p.state == Backend::PhraseState::Recorded) {
+        if (cmd && (!s_hasCandidate || ev.confidence > s_candidate.confidence)) {
+          s_candidate = ev;
+          s_hasCandidate = true;
+        }
+        Console::printf("[ASR] '%s' %.2f — решу в конце фразы\n", ev.label, ev.confidence);
+        return;
+      }
+    }
+    // Поздний отголосок фразы, по которой уже решили (окно модели ещё
+    // задевает её речь)
+    if (s_decidedGen && p.gen == s_decidedGen &&
+        (int32_t)(ev.pos - p.speechTo) < (int32_t)(2 * AUDIO_SAMPLE_RATE)) {
+      Console::printf("[ASR] '%s' %.2f пропущено: по этой фразе уже решено\n", ev.label, ev.confidence);
+      return;
+    }
   }
 
-  Console::printf("[CMD] «%s» (%s %.2f)%s\n", cmd->phrase, cmd->label, ev.confidence, src);
-  AudioOut::playOk();
-  const uint32_t busyMs = cmd->run();  // мигания команды начнутся после вспышки
-  // «Стоп», «Хватит», «Отбой» — прервать звук и закончить разговор
-  if (!strcmp(cmd->label, "stop")) {
-    Console::printf("[ASR] конец разговора → жду wake word\n");
-    AudioOut::playTimeout();
-    enterWaitWake();
-    return;
-  }
-  enterListening(millis(), flashMs + busyMs);
-  // Следующая фраза — тоже на сервер, если команда сама не ждёт от него
-  // ответа (погода): новый запрос отменил бы её
-  if (!Backend::busy()) startPhrase();
-  Console::printf("[ASR] жду следующую команду %d с\n", LISTEN_WINDOW_MS / 1000);
+  runCommand(cmd, ev);
 }
 
 // --- Ответ сервера ---------------------------------------------------------------
@@ -206,6 +320,16 @@ bool apply(const Backend::Result &r) {
     }
     return true;
   }
+  // «Громче», «ещё тише, тише» — на steps шагов
+  if (!strcmp(i, "volume_up") || !strcmp(i, "volume_down")) {
+    const int steps = constrain(r.steps, 1, VOLUME_STEPS);
+    const int was = Settings::volume();
+    const int now = constrain(was + (i[7] == 'u' ? steps : -steps), 1, VOLUME_STEPS);
+    Settings::setVolume(now);
+    AudioOut::setVolume(now);
+    Console::printf("[VOL] громкость %d/%d (было %d)\n", now, VOLUME_STEPS, was);
+    return true;  // ответ сервера «Сделала громче» — уже на новой громкости
+  }
   if (!strcmp(i, "volume_set") && r.level >= 1 && r.level <= VOLUME_STEPS) {
     Settings::setVolume(r.level);
     AudioOut::setVolume(r.level);
@@ -225,6 +349,15 @@ void handleResult(Backend::Result &r, uint32_t now) {
   if (!r.ok) {
     Backend::freeAudio(r);
     if (r.silence) {
+      // Детектор речи не набрал 0,3 с громкого звука (короткое тихое «Тише»),
+      // а модель команду в этой записи узнала — выполняем её
+      if (mine && s_hasCandidate && s_candidate.confidence >= LOCAL_FALLBACK_CONF) {
+        const DetectionEvent cand = s_candidate;
+        s_hasCandidate = false;
+        Console::printf("[ASR] фраза не записана, но модель узнала '%s' → плата\n", cand.label);
+        runCommand(Commands::find(cand.label), cand);
+        return;
+      }
       Console::printf("[ASR] фразы не было\n");
       return;  // окно ожидания закончится само
     }
@@ -288,6 +421,10 @@ void Assistant::update(uint32_t now) {
 
   Backend::Result r;
   while (Backend::poll(r)) handleResult(r, now);
+
+  // Фраза записана: плата, сервер или никуда
+  if (s_state == State::Listening) decidePhrase();
+  if (s_state == State::Listening && s_wantPhrase && !Backend::busy()) startPhrase();
 
   // Пока пишется фраза или сервер думает, окно не закрываем
   if (s_state == State::Listening && phraseActive()) {

@@ -29,6 +29,11 @@ BYE_KEYS = {"отбой", "хватит", "стоп", "выключи", "вык�
 BYE_WORDS = BYE_KEYS | {"все", "всё", "до", "больше", "ничего", "не", "надо", "нужно", "сфера", "ладно", "хорошо",
                         "ок", "окей", "на", "этом", "это", "тебе", "большое", "разговор", "разговора", "спокойной",
                         "ночи", "связи"}
+# Громкость на шаг: «громче», «сделай потише», «прибавь звук»
+LOUDER = {"громче", "погромче"}
+QUIETER = {"тише", "потише"}
+VOLUME_UP_VERBS = ("прибав", "увелич", "подними", "повысь")
+VOLUME_DOWN_VERBS = ("убав", "уменьш", "опусти", "понизь", "сбавь")
 WHEN_WORDS = {"сегодня", "завтра", "послезавтра", "сейчас", "на", "будет", "ли", "днем", "вечером", "утром",
               "ночью", "в", "во", "выходные", "неделе", "неделю", "какая", "какой", "погода", "погоду"}
 
@@ -268,16 +273,34 @@ def parse(text: str, now: datetime) -> Parsed | None:
             and _has(toks, "како", "сегодня"):
         return Parsed("date")
 
-    if "громкость" in toks:
+    # «громкость пять» — уровень; «уменьши громкость на три» — на сколько шагов
+    if "громкость" in toks and not _has(toks, *VOLUME_UP_VERBS, *VOLUME_DOWN_VERBS):
         lvl = next((t for t in toks if _is_int(t)), None)
         if lvl is not None and 0 <= lvl <= 10:
             return Parsed("volume_set", {"level": max(1, lvl)})
+    step = _volume_step(toks)
+    if step:
+        return step
 
     if _has(toks, "музык", "песн", "трек", "плейлист", "альбом", "исполнител") and \
             _has(toks, "постав", "включ", "сыграй", "играй", "запусти"):
         return Parsed("music_play", {"query": _music_query(toks)})
 
     return None
+
+
+def _volume_step(toks: list) -> Parsed | None:
+    """«Громче», «ещё тише, тише», «громче на два», «убавь звук» → volume_up /
+    volume_down на steps шагов (громкость колонки — шаги 1…10)."""
+    sound = _has(toks, "звук", "громкост")
+    up = sum(t in LOUDER for t in toks) or (1 if sound and _has(toks, *VOLUME_UP_VERBS) else 0)
+    down = sum(t in QUIETER for t in toks) or (1 if sound and _has(toks, *VOLUME_DOWN_VERBS) else 0)
+    if bool(up) == bool(down):
+        return None
+    # «громче на два» — шагов столько, сколько названо
+    n = next((t for t in toks if _is_int(t)), None)
+    steps = n if n is not None and 1 <= n <= 9 else min(up or down, 9)
+    return Parsed("volume_up" if up else "volume_down", {"steps": steps})
 
 
 def _cancel_slots(toks: list) -> dict:
