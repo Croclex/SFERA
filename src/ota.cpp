@@ -108,6 +108,37 @@ int get(HTTPClient &http, NetworkClientSecure &client, const char *url, bool api
 
 // --- Проверка ---
 
+// Тело ответа в PSRAM: ровно size байт, а если размер не известен (-1) — до
+// закрытия соединения. nullptr — оборвалось (15 с без данных) или больше 64 КБ.
+char *readBody(NetworkClient *s, int size, size_t &len) {
+  constexpr size_t kMax = 64 * 1024;
+  if (!s || size == 0 || size > (int)kMax) return nullptr;
+  const size_t cap = size > 0 ? (size_t)size : kMax;
+  char *buf = static_cast<char *>(ps_malloc(cap));
+  if (!buf) return nullptr;
+  len = 0;
+  uint32_t last = millis();
+  while (len < cap) {
+    const int n = s->read(reinterpret_cast<uint8_t *>(buf) + len, cap - len);
+    if (n > 0) {
+      len += n;
+      last = millis();
+    } else if (size < 0 && !s->connected()) {
+      break;  // без Content-Length конец ответа — закрытое соединение
+    } else if (millis() - last > 15000) {
+      free(buf);
+      return nullptr;
+    } else {
+      delay(5);
+    }
+  }
+  if (size > 0 && len != (size_t)size) {
+    free(buf);
+    return nullptr;
+  }
+  return buf;
+}
+
 bool fetchLatest() {
   NetworkClientSecure client;
   prepare(client);
@@ -122,14 +153,26 @@ bool fetchLatest() {
     return false;
   }
 
+  // Ответ сначала целиком в память, потом разбор. Разбор прямо из потока
+  // обрывался с IncompleteInput: в ответе есть заметки к выпуску (~18 КБ с
+  // v0.0.6), и пауза между TLS-пакетами дольше секунды (таймаут потока)
+  // выглядела для ArduinoJson концом ответа.
+  size_t len = 0;
+  char *body = readBody(http.getStreamPtr(), http.getSize(), len);
+  http.end();
+  if (!body) {
+    setError("ответ GitHub оборвался или слишком большой");
+    return false;
+  }
+
   JsonDocument filter;
   filter["tag_name"] = true;
   filter["assets"][0]["name"] = true;
   filter["assets"][0]["browser_download_url"] = true;
   filter["assets"][0]["size"] = true;
   JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
-  http.end();
+  const DeserializationError err = deserializeJson(doc, body, len, DeserializationOption::Filter(filter));
+  free(body);
   if (err) {
     setError("ответ GitHub не разобран: %s", err.c_str());
     return false;
