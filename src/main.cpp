@@ -127,12 +127,13 @@ static void printHelp() {
       "  wake          — сымитировать wake word\n"
       "  cmd <метка>   — сымитировать команду, например: cmd migni\n"
       "  labels        — классы модели\n"
-      "  dbg           — вкл/выкл печать оценок модели на каждом шаге\n"
+      "  dbg [on|off]  — печать оценок модели на каждом шаге (без аргумента — переключить)\n"
       "  led           — состояние светодиода (режим, цвет, макс. пауза обновления)\n"
       "  trig [clear]  — выгрузить звук последних всплесков (tools/dump_triggers.py)\n"
       "  trig drop     — забыть сохранённые всплески (перед тихой сессией)\n"
       "  rec <мс>      — записать клип (для tools/record_dataset.py)\n"
       "  kws off|on    — выключить/включить распознавание на время записи датасета\n"
+      "  collect on|off — сбор срабатываний: колонка не отвечает, срабатывания в лог\n"
       "  wifi <сеть> <пароль> — подключиться к Wi-Fi (имя с пробелами — в кавычках)\n"
       "  wifi off      — забыть сеть\n"
       "  wifi scan     — какие сети 2,4 ГГц видит плата\n"
@@ -315,8 +316,18 @@ static void handleLine(char *line) {
     s_loopMaxGap = 0;
     Console::unlock();
   }
+  else if (!strcmp(line, "dbg") && arg && (!strcmp(arg, "on") || !strcmp(arg, "off"))) {
+    Detector::setDebug(!strcmp(arg, "on"));
+    Console::printf("[DBG] %s\n", !strcmp(arg, "on") ? "вкл" : "выкл");
+  }
   else if (!strcmp(line, "dbg")) Console::printf("[DBG] %s\n", Detector::toggleDebug() ? "вкл" : "выкл");
   else if (!strcmp(line, "rec") && arg) recordClip(strtoul(arg, nullptr, 10));
+  else if (!strcmp(line, "collect") && arg && (!strcmp(arg, "on") || !strcmp(arg, "off"))) {
+    Assistant::setCollect(!strcmp(arg, "on"));
+    Console::printf("[COLLECT] режим сбора срабатываний %s\n",
+                    Assistant::collecting() ? "включён: колонка не отвечает, срабатывания — в лог и `trig`"
+                                            : "выключен");
+  }
   else if (!strcmp(line, "kws") && arg && (!strcmp(arg, "off") || !strcmp(arg, "on"))) {
     s_kwsOff = !strcmp(arg, "off");
     Detector::setPaused(s_kwsOff);

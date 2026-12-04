@@ -4,20 +4,24 @@
 Если дополнять клипы нулями (Zero-pad в Edge Impulse), модель учит ложный
 признак «в конце цифровая тишина», которого в живом звуке не бывает.
 Скрипт кладёт каждый короткий клип в случайное место 2-секундного отрезка
-тихого шума из dataset/noise (с плавными стыками 10 мс). Из одного исходного
+тихого шума из ml/datasets/dataset/noise (с плавными стыками 10 мс). Из одного исходного
 клипа получается --variants вариантов с разными сдвигами. Исходник
 переносится в dataset/_short/.
 
-  ~/.platformio/penv/bin/python tools/pad_with_noise.py dataset/privet_sfera
+  ~/.platformio/penv/bin/python tools/pad_with_noise.py ml/datasets/dataset/privet_sfera
 """
 
 import argparse
 import array
 import glob
 import os
+import sys
 import random
 import shutil
 import wave
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from paths import data  # noqa: E402
 
 RATE = 16000
 
@@ -38,7 +42,7 @@ def write(path: str, samples: array.array) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", help="папка класса с короткими клипами")
-    ap.add_argument("--noise", default="dataset/noise", help="откуда брать шум")
+    ap.add_argument("--noise", default=data("dataset", "noise"), help="откуда брать шум")
     ap.add_argument("--quiet-peak", type=int, default=2000, help="макс. пик клипа шума, чтобы считать его фоном")
     ap.add_argument("--ms", type=int, default=2000, help="длина результата")
     ap.add_argument("--variants", type=int, default=2)

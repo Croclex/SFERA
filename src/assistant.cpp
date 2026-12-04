@@ -421,9 +421,28 @@ void Assistant::begin(QueueHandle_t events) {
   Console::printf("[ASR] жду wake word '%s'\n", WAKE_LABEL);
 }
 
+namespace {
+bool s_collect = false;
+}
+
+void Assistant::setCollect(bool on) {
+  s_collect = on;
+  if (on) {
+    if (phraseActive()) Backend::cancel();
+    AudioOut::stop();
+    enterWaitWake();
+  }
+}
+
+bool Assistant::collecting() { return s_collect; }
+
 void Assistant::update(uint32_t now) {
   DetectionEvent ev;
   while (xQueueReceive(s_events, &ev, 0) == pdTRUE) {
+    if (s_collect && !ev.simulated) {
+      Console::printf("[COLLECT] '%s' %.2f\n", ev.label, ev.confidence);
+      continue;
+    }
     handle(ev, now);
   }
 

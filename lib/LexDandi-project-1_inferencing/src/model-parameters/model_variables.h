@@ -153,7 +153,7 @@ const ei_impulse_t impulse_1160393_1 = {
     .project_name = "LexDandi-project-1",
     .impulse_id = 1,
     .impulse_name = "Impulse #1",
-    .deploy_version = 12,
+    .deploy_version = 15,
 
     .nn_input_frame_size = 1287,
     .raw_sample_count = 32000,

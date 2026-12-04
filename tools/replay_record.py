@@ -12,7 +12,7 @@
 этого отрезка проигрывает клип через afplay, затем скрипт находит фразу по
 энергии и вырезает окно 2 с со случайным положением фразы.
 
-Результат: dataset_replay/<класс>/<класс>.rep-<исходник>.wav. Уже
+Результат: ml/datasets/dataset_replay/<класс>/<класс>.rep-<исходник>.wav. Уже
 записанные клипы пропускаются, поэтому сеанс можно прерывать (Ctrl+C)
 и продолжать.
 
@@ -78,8 +78,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-p", "--port", required=True, help="порт платы (pio device list)")
     ap.add_argument("-c", "--classes", nargs="*", help="только эти классы (по умолчанию все)")
-    ap.add_argument("--src", default=os.path.join(ROOT, "synth", "raw"))
-    ap.add_argument("--out", default=os.path.join(ROOT, "dataset_replay"))
+    ap.add_argument("--src", default=os.path.join(ROOT, "ml", "synth", "raw"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "ml", "datasets", "dataset_replay"))
     ap.add_argument("--per-class", type=int, default=60, help="клипов на класс за сеанс (× weight)")
     ap.add_argument("--volume", type=float, default=0.4, help="громкость afplay (0…1)")
     ap.add_argument("--jitter", type=float, default=0.7,

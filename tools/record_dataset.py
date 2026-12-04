@@ -2,7 +2,7 @@
 """Запись датасета для Edge Impulse с микрофона колонки (INMP441).
 
 Прошивка SFERA должна быть залита и подключена по USB. Скрипт отправляет
-`rec <мс>` и сохраняет ответ в WAV: dataset/<label>/<label>.<время>.wav.
+`rec <мс>` и сохраняет ответ в WAV: ml/datasets/dataset/<label>/<label>.<время>.wav.
 Имя файла начинается с метки, поэтому Edge Impulse сам проставит класс
 при загрузке.
 
@@ -17,7 +17,7 @@
   python tools/record_dataset.py -p /dev/cu.wchusbserial110 -l noise -n 40 --auto
 
   # живой проверочный набор: все классы из commands.yaml по очереди, скрипт
-  # подсказывает фразу перед каждым клипом → dataset_live/
+  # подсказывает фразу перед каждым клипом → ml/datasets/dataset_live/
   .venv-tts/bin/python tools/record_dataset.py -p /dev/cu.usbmodem1101 --live
 
 Нужен pyserial. Он уже есть в Python от PlatformIO:
@@ -30,6 +30,9 @@ import datetime
 import os
 import random
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from paths import data  # noqa: E402
 import time
 import wave
 
@@ -209,7 +212,12 @@ def run_live(ser: "serial.Serial", args) -> None:
 
     only = [x.strip() for x in args.label.split(",")] if args.label else None
     focus = {x.strip().lower() for x in args.focus.split(",")} if args.focus else None
+    # --phrases: только эти фразы (через «;» — в самих фразах бывают запятые).
+    # Класс, ни одна фраза которого не названа, пишется целиком.
+    only_ph = {x.strip().lower() for x in args.phrases.split(";") if x.strip()} if args.phrases else None
     plan = live_plan(load_commands(), args.count, only)
+    if only_ph:
+        plan = [(l, k, n, [p for p in ph if p.lower() in only_ph] or ph) for l, k, n, ph in plan]
     out = args.out
     total = sum(n for _, _, n, _ in plan)
     done_before = sum(min(n, len(existing(out, l))) for l, _, n, _ in plan)
@@ -248,7 +256,8 @@ def run_live(ser: "serial.Serial", args) -> None:
         i = len(have)
         while i < n:
             phrase = phrase_for(label, phrases, i, focus if kind != "negative" else None,
-                                "" if out == "dataset_live" else out)
+                                "" if os.path.basename(os.path.normpath(out)) == "dataset_live"
+                                else os.path.basename(os.path.normpath(out)))
             ans = input(f"[{label} {i + 1}/{n}] скажите: «{phrase}»   Enter → ").strip().lower()
             if ans == "q":
                 return
@@ -285,21 +294,25 @@ def main() -> None:
     ap.add_argument("-n", "--count", type=int, help="сколько клипов записать (с --live — на класс, по умолчанию 12)")
     ap.add_argument("--ms", type=int, default=2000, help="длина клипа, мс (= окну модели!)")
     ap.add_argument("--baud", type=int, default=921600)
-    ap.add_argument("--out", help="папка датасета (по умолчанию dataset, с --live — dataset_live)")
+    ap.add_argument("--out", help="папка датасета (по умолчанию ml/datasets/dataset, с --live — ml/datasets/dataset_live; имя без пути — внутри ml/datasets)")
     ap.add_argument("--auto", action="store_true", help="без Enter между клипами (для шума)")
     ap.add_argument("--pause", type=float, default=0.3, help="пауза между клипами в --auto, с")
     ap.add_argument("--live", action="store_true", help="живой проверочный набор: все классы по очереди с подсказкой фразы")
     ap.add_argument("--focus", help="с --live: эти фразы втрое чаще, через запятую («Отбой,Тише»)")
+    ap.add_argument("--phrases", help="с --live: только эти фразы, через «;» («Отбой;Привет, Сфера»)")
     args = ap.parse_args()
+    # Имя без пути (dataset_voice4) — папка внутри ml/datasets
+    if args.out and os.sep not in args.out:
+        args.out = data(args.out)
 
     if args.live:
         args.count = args.count or 12
-        args.out = args.out or "dataset_live"
+        args.out = args.out or data("dataset_live")
     else:
         if not args.label:
             ap.error("нужна метка -l (или --live для всего набора)")
         args.count = args.count or 30
-        args.out = args.out or "dataset"
+        args.out = args.out or data("dataset")
 
     ser = open_port(args.port, args.baud)
     set_kws(ser, False)

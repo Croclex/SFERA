@@ -147,11 +147,11 @@ $PY tools/record_dataset.py -p $PORT -l unknown -n 80         # любые др�
 ## Шаг 3. Обучение в Edge Impulse
 
 1. Создайте проект **`sfera`** на studio.edgeimpulse.com (от имени зависит имя библиотеки).
-2. **Data acquisition → Upload data**: загрузите `dataset/*/*.wav` с опцией «Infer from filename» и автоматическим разбиением train/test. Или из терминала: `npx edge-impulse-uploader dataset/*/*.wav`.
+2. **Data acquisition → Upload data**: загрузите `ml/datasets/dataset/*/*.wav` с опцией «Infer from filename» и автоматическим разбиением train/test. Или из терминала: `npx edge-impulse-uploader dataset/*/*.wav`.
 3. **Create impulse**: Time series, **window 2000 ms**, stride 250–500 ms, **Zero-pad data выключить** (все клипы ровно 2 с), frequency **16000 Hz**. Processing: **MFCC** (или MFE). Learning: **Classification**.
 4. MFCC → Generate features. Classifier → Train (стандартная 1D-CNN для keyword spotting подходит). Включите data augmentation (noise, time masking).
 5. **Deployment → Arduino library**, Quantized (int8), EON Compiler → Build.
-6. Распакуйте zip в `lib/`, чтобы получилось `lib/sfera_inferencing/src/sfera_inferencing.h`.
+6. Сохраните архив в `ml/exports/` и распакуйте его в `lib/`, чтобы получилось `lib/sfera_inferencing/src/sfera_inferencing.h`.
 7. `pio run -e uart -t upload`. В логе сборки появится `SFERA: модель Edge Impulse найдена`, а при старте платы список классов.
 
 ## Настройка чувствительности
@@ -168,25 +168,28 @@ $PY tools/record_dataset.py -p $PORT -l unknown -n 80         # любые др�
 `tools/test_model.py` отправляет клипы прямо в модель на плате и показывает точность по классам. Так видно, плоха ли сама модель или дело в живом звуке:
 
 ```bash
-~/.platformio/penv/bin/python tools/test_model.py -p /dev/cu.usbmodem1101 dataset/*/*.wav
+~/.platformio/penv/bin/python tools/test_model.py -p /dev/cu.usbmodem1101 ml/datasets/dataset_live/*/*.wav
 ```
 
 В мониторе команда `dbg` включает печать оценок всех классов на каждом шаге (каждые 500 мс).
 
 ## Борьба с ложными срабатываниями
 
-Плата сохраняет звук (окно 2 с) последних 64 всплесков выше `DETECT_THRESHOLD`, даже не ставших событиями. Из тихой сессии получаются готовые примеры `unknown`:
+Плата сохраняет звук (окно 2 с) последних 64 всплесков выше порога, даже не ставших событиями. Из сессии под ТВ, YouTube или музыку получаются готовые примеры `unknown` (речь) или `noise` (фон):
 
-1. Прошейте плату или введите в мониторе `trig drop`, затем закройте монитор.
-2. Включите фон (ТВ, музыку) и **молчите** 20–30 минут.
-3. Выгрузите всплески (порт открывается без перезагрузки платы, иначе PSRAM очистится):
+1. Включите фон и **не обращайтесь к колонке**, запустите сбор (25 минут):
    ```bash
-   ~/.platformio/penv/bin/python tools/dump_triggers.py -p /dev/cu.usbmodem1101 --as unknown --out dataset_triggersN
-   ~/.platformio/penv/bin/python tools/augment_triggers.py dataset_triggersN --out dataset_triggersN_aug
+   .venv-tts/bin/python tools/collect_triggers.py -p $PORT --minutes 25 --out dataset_triggersN
    ```
-   Второй скрипт даёт по 6 вариантов на клип (громкость, сдвиг): несколько клипов среди сотен `unknown` иначе почти не влияют.
-4. Загрузите обе папки в Edge Impulse (Infer from filename), затем **Retrain model → Train model**. Одного Build в Deployment мало: он упаковывает старые веса.
-5. Новую модель проверьте на всех выгруженных клипах через `test_model.py` и повторите тихую сессию.
+   Скрипт включает режим сбора (`collect on`): модель слушает и сохраняет срабатывания, но колонка не пищит, не записывает фразу, ничего не шлёт на сервер и не отвечает. Каждые 5 минут клипы выгружаются (плата хранит только 64), в конце режим выключается, а скрипт печатает, сколько было бы ложных «Привет, Сфера» при порогах 0,8–0,98. Для музыки и гитары — `--as noise`.
+2. Размножьте клипы (по 6 вариантов: громкость, сдвиг — несколько клипов среди сотен `unknown` иначе почти не влияют):
+   ```bash
+   .venv-tts/bin/python tools/augment_triggers.py ml/datasets/dataset_triggersN --out ml/datasets/dataset_triggersN_aug
+   ```
+3. Загрузите обе папки в Edge Impulse (Infer from filename), затем **Retrain model → Train model**. Одного Build в Deployment мало: он упаковывает старые веса.
+4. Новую модель проверьте на проверочном наборе (`test_model.py`) и повторите сессию.
+
+Выгрузить срабатывания вручную, без сессии: `tools/dump_triggers.py -p $PORT --as unknown --out dataset_triggersN` (порт открывается без перезагрузки платы, иначе PSRAM очистится).
 
 История проекта: модель 1.0.5 давала 8 ложных wake за 33 мин, 1.0.8 давала 45 за 24 мин, 1.0.9 после двух кругов даёт 3 за 26 мин. На живом голосе 1.0.9 распознала 10 wake word из ~11 попыток и 8 команд из 10.
 
@@ -194,7 +197,7 @@ $PY tools/record_dataset.py -p $PORT -l unknown -n 80         # любые др�
 
 ## Синтетический датасет (без диктовки)
 
-Все команды и их варианты описаны в [commands.yaml](commands.yaml). Клипы для обучения делают синтезаторы речи, а живой голос нужен только для проверки. План работ: [docs/ROADMAP.md](docs/ROADMAP.md).
+Все данные для обучения лежат в `ml/` (в git не входит, пути — [tools/paths.py](tools/paths.py)): датасеты в `ml/datasets/`, исходники синтеза в `ml/synth/`, архивы Edge Impulse в `ml/exports/`. Все команды и их варианты описаны в [commands.yaml](commands.yaml). Клипы для обучения делают синтезаторы речи, а живой голос нужен только для проверки. План работ: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Окружение (один раз):
 
@@ -203,23 +206,23 @@ $PY tools/record_dataset.py -p $PORT -l unknown -n 80         # любые др�
 .venv-tts/bin/pip install -r tools/requirements-tts.txt
 ```
 
-1. **Синтез.** Silero (5 голосов и случайные голоса) и Piper (4 голоса), разный темп и тон. Модели скачиваются один раз в `.cache/tts/`. Результат в `synth/raw/`, повторный запуск досинтезирует только новое.
+1. **Синтез.** Silero (5 голосов и случайные голоса) и Piper (4 голоса), разный темп и тон. Модели скачиваются один раз в `.cache/tts/`. Результат в `ml/synth/raw/`, повторный запуск досинтезирует только новое.
    ```bash
    .venv-tts/bin/python tools/synth_tts.py
    ```
-2. **Аугментация под INMP441.** Реверберация, срез АЧХ, громкость как в ваших записях, фон из `dataset/noise`, случайное место в окне 2 с. Для `noise` клипы смешиваются из реального шума. Результат в `dataset_synth/`.
+2. **Аугментация под INMP441.** Реверберация, срез АЧХ, громкость как в ваших записях, фон из `ml/datasets/dataset/noise`, случайное место в окне 2 с. Для `noise` клипы смешиваются из реального шума. Результат в `ml/datasets/dataset_synth/`.
    ```bash
    .venv-tts/bin/python tools/augment_synth.py --per-class 300
    ```
-3. **Переозвучка через микрофон платы (по желанию, но лучше всего приближает к живому голосу).** Mac проигрывает клипы, плата пишет. Поставьте Mac в 0,5–3 м от колонки, закройте монитор порта и оставьте работать (60 клипов на класс ≈ 1 час). Сделайте несколько сеансов с разных мест. По первым строкам подберите `--volume`, чтобы громкость речи была около 600–2500. Результат в `dataset_replay/`.
+3. **Переозвучка через микрофон платы (по желанию, но лучше всего приближает к живому голосу).** Mac проигрывает клипы, плата пишет. Поставьте Mac в 0,5–3 м от колонки, закройте монитор порта и оставьте работать (60 клипов на класс ≈ 1 час). Сделайте несколько сеансов с разных мест. По первым строкам подберите `--volume`, чтобы громкость речи была около 600–2500. Результат в `ml/datasets/dataset_replay/`.
    ```bash
    .venv-tts/bin/python tools/replay_record.py -p /dev/cu.usbmodem1101 --volume 0.4
    ```
-4. **Живой тестовый набор.** По 12 клипов на класс вашим голосом (≈ 20 мин). Скрипт идёт по всем классам из `commands.yaml` и перед каждым клипом показывает фразу; `r` переписывает предыдущий клип, после выхода запуск продолжает с того же места. Результат в `dataset_live/`, какая фраза в каком файле — в `dataset_live/phrases.tsv`. В обучение набор **не загружается**, только для проверки:
+4. **Живой тестовый набор.** По 12 клипов на класс вашим голосом (≈ 20 мин). Скрипт идёт по всем классам из `commands.yaml` и перед каждым клипом показывает фразу; `r` переписывает предыдущий клип, после выхода запуск продолжает с того же места. Результат в `ml/datasets/dataset_live/`, какая фраза в каком файле — в `ml/datasets/dataset_live/phrases.tsv`. В обучение набор **не загружается**, только для проверки:
    ```bash
    .venv-tts/bin/python tools/record_dataset.py -p $PORT --live
    ```
-5. Загрузите в Edge Impulse `dataset/`, `dataset_synth/` и `dataset_replay/` (Infer from filename), переобучите и проверьте модель на живом наборе: `tools/test_model.py -p $PORT dataset_live/*/*.wav`.
+5. Загрузите в Edge Impulse `ml/datasets/dataset/`, `dataset_synth/` и `dataset_replay/` (Infer from filename), переобучите и проверьте модель на живом наборе: `tools/test_model.py -p $PORT dataset_live/*/*.wav`.
 
 Уровни громкости в аугментации и переозвучке рассчитаны на `MIC_SHIFT 12`. Если его поменять, перезапишите `dataset/` и пересоберите синтетику.
 

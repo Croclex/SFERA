@@ -3,10 +3,10 @@
 
 19 клипов среди ~200 unknown почти не влияют на модель. Скрипт делает из
 каждого клипа несколько вариантов: громкость ×0.6 / ×1.5 и сдвиг на
-±250/500 мс (освободившееся место заполняется тихим шумом из dataset/noise).
+±250/500 мс (освободившееся место заполняется тихим шумом из ml/datasets/dataset/noise).
 Результат по 2 с, в папке --out, с тем же префиксом класса в имени.
 
-  ~/.platformio/penv/bin/python tools/augment_triggers.py dataset_triggers --out dataset_triggers_aug
+  ~/.platformio/penv/bin/python tools/augment_triggers.py ml/datasets/dataset_triggers --out ml/datasets/dataset_triggers_aug
 """
 
 import argparse
@@ -14,7 +14,11 @@ import array
 import glob
 import os
 import random
+import sys
 import wave
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from paths import data  # noqa: E402
 
 RATE = 16000
 
@@ -39,8 +43,8 @@ def clip16(x: float) -> int:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder")
-    ap.add_argument("--out", default="dataset_triggers_aug")
-    ap.add_argument("--noise", default="dataset/noise")
+    ap.add_argument("--out", default=data("dataset_triggers_aug"))
+    ap.add_argument("--noise", default=data("dataset", "noise"))
     ap.add_argument("--seed", type=int, default=7)
     args = ap.parse_args()
     random.seed(args.seed)

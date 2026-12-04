@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Превращает чистые TTS-клипы в «записи с INMP441» (этап 2, шаг 2).
 
-Для каждого клипа из synth/raw/<класс>/ случайно применяется:
+Для каждого клипа из ml/synth/raw/<класс>/ случайно применяется:
   1. темп и тон ±10 % (передискретизация);
   2. АЧХ: срез низов 60–250 Гц и верхов 3,8–7,6 кГц (дешёвый динамик или
      микрофон, расстояние);
   3. реверберация комнаты (синтетическая импульсная характеристика,
      RT60 0,15–0,8 с) с вероятностью 80 %;
   4. громкость речи как в ваших реальных записях (берётся из dataset/);
-  5. фон: всегда тихий шум комнаты из dataset/noise (собственный шум
+  5. фон: всегда тихий шум комнаты из ml/datasets/dataset/noise (собственный шум
      микрофона), в половине случаев ещё и громкий фон (ТВ, музыка) с
      отношением сигнал/шум 5–30 дБ;
   6. случайное место фразы в окне 2 с.
@@ -16,7 +16,7 @@
 Для класса noise синтез не нужен: новые клипы получаются смешиванием двух
 реальных клипов шума с разной громкостью и сдвигом.
 
-Результат: dataset_synth/<класс>/<класс>.syn-<исходник>-a<N>.wav — имя
+Результат: ml/datasets/dataset_synth/<класс>/<класс>.syn-<исходник>-a<N>.wav — имя
 начинается с метки, Edge Impulse проставит класс сам (Infer from filename).
 При каждом запуске старые syn-клипы обрабатываемых классов удаляются.
 
@@ -95,7 +95,7 @@ def speech_levels(classes: list[str]) -> tuple[float, float]:
     """Диапазон громкости речи (10–90 перцентиль) в реальных записях."""
     lv = []
     for c in classes:
-        lv += [active_rms(read_wav(f)) for f in glob.glob(os.path.join(ROOT, "dataset", c, "*.wav"))]
+        lv += [active_rms(read_wav(f)) for f in glob.glob(os.path.join(ROOT, "ml", "datasets", "dataset", c, "*.wav"))]
     if len(lv) < 20:
         print("мало реальных записей речи — беру громкость по умолчанию 600–3000")
         return 600.0, 3000.0
@@ -136,9 +136,9 @@ def make_noise(rnd: random.Random, noise: Noise, target: int) -> np.ndarray:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-c", "--classes", nargs="*", help="только эти классы (по умолчанию все)")
-    ap.add_argument("--src", default=os.path.join(ROOT, "synth", "raw"))
-    ap.add_argument("--out", default=os.path.join(ROOT, "dataset_synth"))
-    ap.add_argument("--noise", default=os.path.join(ROOT, "dataset", "noise"))
+    ap.add_argument("--src", default=os.path.join(ROOT, "ml", "synth", "raw"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "ml", "datasets", "dataset_synth"))
+    ap.add_argument("--noise", default=os.path.join(ROOT, "ml", "datasets", "dataset", "noise"))
     ap.add_argument("--per-class", type=int, default=300, help="клипов на класс (× weight из commands.yaml)")
     ap.add_argument("--level-from", nargs="*", default=["privet_sfera", "migni"],
                     help="реальные классы, по которым мерить громкость речи")

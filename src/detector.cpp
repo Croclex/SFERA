@@ -350,6 +350,8 @@ void Detector::setPaused(bool paused) { s_paused = paused; }
 
 uint32_t Detector::processedPos() { return s_processedPos.load(); }
 
+void Detector::setDebug(bool on) { s_debug = on; }
+
 bool Detector::toggleDebug() {
   s_debug = !s_debug;
   return s_debug;

@@ -37,6 +37,7 @@ void dropCaptures();
 
 // Вкл/выкл печать оценок всех классов на каждом шаге. Возвращает новое состояние.
 bool toggleDebug();
+void setDebug(bool on);
 
 // Подать событие вручную (тестовый режим / отладка без модели)
 void inject(const char *label);

@@ -8,7 +8,7 @@
   piper   — Piper: ru_RU irina, denis, dmitri, ruslan; темп через length_scale.
 
 Результат — чистые клипы без шума и реверберации, 16 кГц моно, тишина
-по краям обрезана: synth/raw/<класс>/<класс>.<движок>-<голос>-<вариант>-p<NN>.wav
+по краям обрезана: ml/synth/raw/<класс>/<класс>.<движок>-<голос>-<вариант>-p<NN>.wav
 Готовые файлы повторно не синтезируются, поэтому скрипт можно прерывать
 и перезапускать, а после правки commands.yaml досинтезируется только новое.
 
@@ -151,7 +151,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-c", "--classes", nargs="*", help="только эти классы (по умолчанию все)")
     ap.add_argument("--engines", default="silero,piper", help="через запятую: silero,piper")
-    ap.add_argument("--out", default=os.path.join(ROOT, "synth", "raw"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "ml", "synth", "raw"))
     ap.add_argument("--max-per-class", type=int, default=600,
                     help="потолок клипов на класс (× weight). Если фраз много, каждая получает "
                          "случайную часть голосов и вариантов")

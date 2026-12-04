@@ -5,8 +5,8 @@
 Метка клипа берётся из имени файла (privet_sfera.xxx.wav → privet_sfera),
 в конце — точность по каждому классу.
 
-  ~/.platformio/penv/bin/python tools/test_model.py -p /dev/cu.usbmodem1101 dataset/*/*.wav
-  ~/.platformio/penv/bin/python tools/test_model.py -p PORT --window-ms 2000 dataset/privet_sfera/*.wav
+  ~/.platformio/penv/bin/python tools/test_model.py -p /dev/cu.usbmodem1101 ml/datasets/dataset_live/*/*.wav
+  ~/.platformio/penv/bin/python tools/test_model.py -p PORT --window-ms 2000 ml/datasets/dataset_live/privet_sfera/*.wav
 """
 
 import argparse
