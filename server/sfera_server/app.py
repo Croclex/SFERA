@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, Response
 
 from . import __version__, mulaw, replies, rules, runtime
 from .config import CONFIG
+from .dialog import Dialog
 from .rules import Parsed
 
 RATE = 16000
@@ -52,6 +53,8 @@ async def _http_error(_request: Request, exc: HTTPException) -> JsonLine:
     return JsonLine({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
 
 _models: dict = {}
+# Память разговора для LLM (последние пары «вопрос — ответ»)
+DIALOG = Dialog(CONFIG.dialog_ttl, CONFIG.dialog_turns)
 _audio: dict[str, tuple[float, bytes]] = {}
 _audio_lock = threading.Lock()
 
@@ -136,6 +139,7 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt:
         "tz": runtime.posix_tz(CONFIG.tz),
     }
     print(f"[SFERA] «{text}» → {parsed.intent} {out['slots']} «{reply}» {timing}", flush=True)
+    remember(text, parsed, reply)
     if not inline:
         return out
     audio = mulaw.encode(pcm) if fmt == "mulaw" else pcm
@@ -143,6 +147,15 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt:
     head = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
     return Response(head + audio, media_type="application/octet-stream",
                     headers={"X-Sfera-Json-Length": str(len(head)), "X-Sfera-Audio": fmt})
+
+
+def remember(text: str, parsed: Parsed, reply: str | None) -> None:
+    """Память разговора: фразы пользователя и ответы — для следующего вопроса
+    к LLM. Прощание её стирает; непонятое («не поняла») не запоминается."""
+    if parsed.intent == "bye":
+        DIALOG.clear()
+    elif text.strip() and parsed.intent != "none":
+        DIALOG.add(text.strip(), parsed.intent, reply)
 
 
 def understand(text: str) -> tuple[Parsed, dict]:
@@ -157,7 +170,7 @@ def understand(text: str) -> tuple[Parsed, dict]:
         llm = _models.get("llm")
         if llm:
             t0 = time.time()
-            from_llm = llm.parse(text, CONFIG.now())
+            from_llm = llm.parse(text, CONFIG.now(), DIALOG.history())
             timing["llm"] = int((time.time() - t0) * 1000)
             # переспрос правил («на какое время?») точнее, чем «не поняла» от LLM
             if from_llm and (from_llm.intent != "none" or parsed is None):

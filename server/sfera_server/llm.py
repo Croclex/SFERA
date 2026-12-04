@@ -27,7 +27,9 @@ delay_seconds вместо hour/minute. «утра/дня/вечера/ночи�
 без цифр (числа словами), без латиницы, без списков и разметки.
 - none: фраза бессмысленна или обрывается.
 
-Поле day: today, tomorrow или after_tomorrow, только если день назван явно, иначе null."""
+Поле day: today, tomorrow или after_tomorrow, только если день назван явно, иначе null.
+
+Если перед фразой есть прошлые реплики разговора, учитывай их: «ему», «там», «а завтра?», «а сколько ему было лет» относятся к тому, о чём говорили раньше."""
 
 SCHEMA = {
     "type": "object",
@@ -105,7 +107,7 @@ class Llm:
         except Exception:
             return False
 
-    def ask(self, text: str) -> dict | None:
+    def ask(self, text: str, history: list[dict] | None = None) -> dict | None:
         try:
             r = httpx.post(f"{self.url}/api/chat", timeout=self.timeout, json={
                 "model": self.model,
@@ -120,7 +122,8 @@ class Llm:
                 # Контекст 4096 токенов: промпт и ответ занимают меньше тысячи,
                 # а по умолчанию Ollama берёт 32768 — лишние гигабайты памяти
                 "options": {"temperature": 0, "num_ctx": 4096},
-                "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
+                "messages": [{"role": "system", "content": SYSTEM}, *(history or []),
+                             {"role": "user", "content": text}],
             })
             r.raise_for_status()
             return json.loads(r.json()["message"]["content"])
@@ -128,8 +131,8 @@ class Llm:
             print(f"[LLM] ошибка: {e}", flush=True)
             return None
 
-    def parse(self, text: str, now: datetime) -> Parsed | None:
-        j = self.ask(text)
+    def parse(self, text: str, now: datetime, history: list[dict] | None = None) -> Parsed | None:
+        j = self.ask(text, history)
         return to_parsed(j, now) if j else None
 
 
