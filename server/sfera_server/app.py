@@ -8,6 +8,7 @@ import hmac
 import json
 import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -161,25 +162,52 @@ def remember(text: str, parsed: Parsed, reply: str | None) -> None:
         DIALOG.add(text.strip(), parsed.intent, reply)
 
 
+_llm_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm")
+
+
 def ask_llm(text: str, timing: dict) -> Parsed | None:
-    """Сначала облачная модель (если выбрана), при её ошибке — локальная.
-    timing["llm"] — всё время LLM (его показывает колонка), llm_cloud — из
-    него время облака: если они разные, облако не ответило и отвечала
-    локальная модель."""
+    """Сначала облачная модель (если выбрана). Молчит дольше cloud_hedge
+    (бесплатный Gemini иногда зависает на 10+ с) или ответила ошибкой —
+    спрашивается и локальная, ответ берётся от первой ответившей; опоздавшая
+    доработает в фоне впустую. timing["llm"] — всё время LLM (его показывает
+    колонка), llm_cloud — время облака, если оно успело ответить."""
     from .llm import to_parsed
     cloud, llm = _models.get("cloud"), _models.get("llm")
     history = DIALOG.history()
+    now = CONFIG.now()
     t0 = time.time()
-    parsed = None
-    if cloud and CONFIG.cloud_model:
-        j = cloud.ask(CONFIG.cloud_model, text, history)
-        timing["llm_cloud"] = int((time.time() - t0) * 1000)
-        if j:
-            parsed = to_parsed(j, CONFIG.now())
-    if parsed is None and llm:
-        parsed = llm.parse(text, CONFIG.now(), history)
-    if cloud and CONFIG.cloud_model or llm:
+    if not (cloud and CONFIG.cloud_model):
+        if not llm:
+            return None
+        parsed = llm.parse(text, now, history)
         timing["llm"] = int((time.time() - t0) * 1000)
+        return parsed
+
+    fc = _llm_pool.submit(cloud.ask, CONFIG.cloud_model, text, history)
+    fl = None
+    pending = {fc}
+    done, _ = wait(pending, timeout=CONFIG.cloud_hedge)
+    if not done and llm:
+        print(f"[SFERA] облако молчит {CONFIG.cloud_hedge:g} с — спрашиваю и локальную модель", flush=True)
+        fl = _llm_pool.submit(llm.parse, text, now, history)
+        pending.add(fl)
+    parsed = None
+    while pending and parsed is None:
+        done, pending = wait(pending, return_when=FIRST_COMPLETED)
+        for f in done:
+            if f is fc:
+                timing["llm_cloud"] = int((time.time() - t0) * 1000)
+                j = f.result()
+                if j:
+                    parsed = to_parsed(j, now)
+                    break
+                if fl is None and llm:  # облако ответило ошибкой — сразу локальная
+                    fl = _llm_pool.submit(llm.parse, text, now, history)
+                    pending.add(fl)
+            elif f.result() is not None:
+                parsed = f.result()
+                break
+    timing["llm"] = int((time.time() - t0) * 1000)
     return parsed
 
 

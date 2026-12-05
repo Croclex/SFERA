@@ -25,6 +25,8 @@ services:
       SFERA_LLM_KEEP_ALIVE: ${SFERA_LLM_KEEP_ALIVE:-24h}
       SFERA_GEMINI_KEY: ${SFERA_GEMINI_KEY:-}
       SFERA_CLOUD_MODEL: ${SFERA_CLOUD_MODEL:-}
+      SFERA_CLOUD_TIMEOUT: ${SFERA_CLOUD_TIMEOUT:-10}
+      SFERA_CLOUD_HEDGE: ${SFERA_CLOUD_HEDGE:-3}
       SFERA_TTS_SPEAKER: ${SFERA_TTS_SPEAKER:-xenia}
     volumes:
       - models:/models  # Whisper и Silero скачиваются один раз

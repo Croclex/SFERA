@@ -72,6 +72,7 @@ docker compose exec sfera python -m sfera_server.bench small medium large-v3-tur
 | `SFERA_LLM_MODEL` | `gemma4:12b` | лучший русский из проверенных; `qwen3.5:9b` чуть быстрее, но изредка вставляет китайские символы, `qwen2.5:7b` — часто |
 | `SFERA_GEMINI_KEY` | — | ключ Google AI Studio ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)): включает облачную модель |
 | `SFERA_CLOUD_MODEL` | — | облачная модель, например `gemini-2.5-flash`; удобнее выбрать на странице настроек. Отвечает первой, при ошибке (нет сети, кончился бесплатный лимит) — локальная. В облако уходят фраза и недавний разговор |
+| `SFERA_CLOUD_HEDGE` | `3` | облако молчит дольше стольких секунд — параллельно спрашивается локальная модель, ответ берётся от первой |
 | `SFERA_TTS_SPEAKER` | `xenia` | голос ответов, как во flash колонки |
 
 ## Что понимает

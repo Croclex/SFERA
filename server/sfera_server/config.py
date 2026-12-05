@@ -42,6 +42,9 @@ class Config:
     gemini_key: str = _env("SFERA_GEMINI_KEY", "")
     cloud_model: str = _env("SFERA_CLOUD_MODEL", "")
     cloud_timeout: float = float(_env("SFERA_CLOUD_TIMEOUT", "10"))
+    # Облако молчит дольше стольких секунд — параллельно спрашивается
+    # локальная модель, ответ берётся от той, что ответит первой
+    cloud_hedge: float = float(_env("SFERA_CLOUD_HEDGE", "3"))
     # Синтез ответов (Silero)
     tts_speaker: str = _env("SFERA_TTS_SPEAKER", "xenia")
     audio_ttl_s: int = int(_env("SFERA_AUDIO_TTL", "3600"))

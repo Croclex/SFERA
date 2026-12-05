@@ -2,6 +2,7 @@
 переход на локальную модель, когда облако не ответило."""
 
 import json
+import time
 
 import numpy as np
 import pytest
@@ -114,11 +115,12 @@ class FakeTts:
 
 
 class FakeCloud:
-    def __init__(self, reply):
-        self.reply, self.calls = reply, []
+    def __init__(self, reply, delay=0.0):
+        self.reply, self.calls, self.delay = reply, [], delay
 
     def ask(self, model, text, history=None):
         self.calls.append(model)
+        time.sleep(self.delay)
         return self.reply
 
     def models(self):
@@ -129,11 +131,12 @@ class FakeCloud:
 
 
 class FakeLlm:
-    def __init__(self):
-        self.calls = 0
+    def __init__(self, delay=0.0):
+        self.calls, self.delay = 0, delay
 
     def parse(self, text, now, history=None):
         self.calls += 1
+        time.sleep(self.delay)
         return Parsed("answer", {"answer": "Локально."})
 
     def models(self):
@@ -142,10 +145,11 @@ class FakeLlm:
 
 @pytest.fixture
 def setup(monkeypatch):
-    def make(cloud_reply, cloud_model="gemini-2.5-flash"):
+    def make(cloud_reply, cloud_model="gemini-2.5-flash", cloud_delay=0.0, local_delay=0.0):
         monkeypatch.setattr(server.CONFIG, "key", "")
         monkeypatch.setattr(server.CONFIG, "cloud_model", cloud_model)
-        c, llm = FakeCloud(cloud_reply), FakeLlm()
+        monkeypatch.setattr(server.CONFIG, "cloud_hedge", 0.1)
+        c, llm = FakeCloud(cloud_reply, cloud_delay), FakeLlm(local_delay)
         monkeypatch.setattr(server, "_models", {"tts": FakeTts(), "stt": None, "llm": llm, "cloud": c})
         monkeypatch.setattr(server, "DIALOG", Dialog(300, 6))
         return TestClient(server.app), c, llm
@@ -163,6 +167,29 @@ def test_falls_back_to_local_when_cloud_fails(setup):
     client, c, llm = setup(None)
     j = client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()
     assert j["reply"] == "Локально." and c.calls and llm.calls == 1
+
+
+def test_slow_cloud_loses_to_local(setup):
+    client, c, llm = setup({"intent": "answer", "answer": "Из облака."}, cloud_delay=1.0, local_delay=0.1)
+    t0 = time.time()
+    j = client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()
+    assert j["reply"] == "Локально." and llm.calls == 1
+    assert time.time() - t0 < 0.8  # не ждали облако
+    assert "llm_cloud" not in j["timing_ms"]
+
+
+def test_slow_cloud_still_wins_if_local_is_slower(setup):
+    client, c, llm = setup({"intent": "answer", "answer": "Из облака."}, cloud_delay=0.3, local_delay=2.0)
+    t0 = time.time()
+    j = client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()
+    assert j["reply"] == "Из облака." and llm.calls == 1  # локальную запустили, но облако успело
+    assert time.time() - t0 < 1.5
+
+
+def test_fast_cloud_does_not_start_local(setup):
+    client, c, llm = setup({"intent": "answer", "answer": "Из облака."}, cloud_delay=0.02)
+    assert client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()["reply"] == "Из облака."
+    assert llm.calls == 0
 
 
 def test_no_cloud_model_means_local_only(setup):
