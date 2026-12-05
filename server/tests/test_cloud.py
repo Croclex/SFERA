@@ -56,23 +56,38 @@ def test_ask_sends_prompt_history_and_key_in_header(monkeypatch):
     assert headers == {"x-goog-api-key": "K"}
     assert [c["role"] for c in body["contents"]] == ["user", "model", "user"]
     assert body["contents"][-1]["parts"][0]["text"] == "сколько ему было лет"
-    assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
 
 
-def test_model_that_must_think_is_retried_and_remembered(monkeypatch):
+def test_thinking_setting_falls_back_and_is_remembered(monkeypatch):
     sent = []
 
     def post(url, headers, timeout, json):
-        sent.append(json["generationConfig"])
-        if "thinkingConfig" in json["generationConfig"]:
-            return Resp(400, {"error": {"message": "Budget 0 is invalid. This model only works in thinking mode."}})
+        tc = json["generationConfig"].get("thinkingConfig")
+        sent.append(tc)
+        if tc:  # модель не принимает ни один способ выключить «рассуждения»
+            return Resp(400, {"error": {"message": "Request contains an invalid argument."}})
         return answer({"intent": "none"})
 
     monkeypatch.setattr(cloud.httpx, "post", post)
     g = cloud.Gemini("K", 10)
     assert g.ask("gemini-pro", "привет") == {"intent": "none"}
     assert g.ask("gemini-pro", "привет") == {"intent": "none"}
-    assert ["thinkingConfig" in c for c in sent] == [True, False, False]
+    assert sent == [{"thinkingLevel": "minimal"}, {"thinkingBudget": 0}, None, None]
+
+
+def test_old_models_start_with_thinking_budget(monkeypatch):
+    sent = []
+
+    def post(url, headers, timeout, json):
+        sent.append(json["generationConfig"].get("thinkingConfig"))
+        return answer({"intent": "none"})
+
+    monkeypatch.setattr(cloud.httpx, "post", post)
+    g = cloud.Gemini("K", 10)
+    g.ask("gemini-2.5-flash", "привет")
+    g.ask("gemini-3.5-flash-lite", "привет")
+    assert sent == [{"thinkingBudget": 0}, {"thinkingLevel": "minimal"}]
 
 
 def test_quota_error_gives_none(monkeypatch):
@@ -107,7 +122,10 @@ class FakeCloud:
         return self.reply
 
     def models(self):
-        return ["gemini-2.5-flash"]
+        return ["gemini-2.5-flash", "gemini-old"]
+
+    def check(self, model):
+        return "HTTP 404: no longer available to new users" if model == "gemini-old" else ""
 
 
 class FakeLlm:
@@ -157,10 +175,30 @@ def test_settings_offer_and_validate_cloud_models(setup, monkeypatch, tmp_path):
     client, _, _ = setup(None, cloud_model="")
     monkeypatch.setattr(server.CONFIG, "models_dir", str(tmp_path))
     j = client.get("/v1/settings").json()
-    assert j["options"]["cloud_model"] == ["gemini-2.5-flash"] and j["cloud_key"] is True
+    assert j["options"]["cloud_model"] == ["gemini-2.5-flash", "gemini-old"] and j["cloud_key"] is True
     assert client.post("/v1/settings", json={"cloud_model": "gpt-5"}).status_code == 400
+    r = client.post("/v1/settings", json={"cloud_model": "gemini-old"})  # в списке, но не отвечает
+    assert r.status_code == 400 and "no longer available" in r.json()["detail"]
+    assert server.CONFIG.cloud_model == ""
     r = client.post("/v1/settings", json={"cloud_model": "gemini-2.5-flash"}).json()
     assert r["values"]["cloud_model"] == "gemini-2.5-flash"
     r = client.post("/v1/settings", json={"cloud_model": ""}).json()  # «не использовать»
     assert r["values"]["cloud_model"] == ""
     assert json.loads((tmp_path / "settings.json").read_text())["cloud_model"] == ""
+
+
+def test_unavailable_model_is_hidden_after_404(monkeypatch):
+    models = [{"name": f"models/{n}", "supportedGenerationMethods": ["generateContent"]}
+              for n in ("gemini-2.5-flash-lite", "gemini-3.5-flash-lite")]
+    monkeypatch.setattr(cloud.httpx, "get", lambda url, headers, timeout, params: Resp(200, {"models": models}))
+
+    def post(url, headers, timeout, json):
+        if "2.5" in url:
+            return Resp(404, {"error": {"message": "This model is no longer available to new users."}})
+        return answer({"intent": "answer", "answer": "Девять часов."})
+
+    monkeypatch.setattr(cloud.httpx, "post", post)
+    g = cloud.Gemini("K", 10)
+    assert g.check("gemini-2.5-flash-lite") == "HTTP 404: This model is no longer available to new users."
+    assert g.check("gemini-3.5-flash-lite") == ""
+    assert g.models() == ["gemini-3.5-flash-lite"]

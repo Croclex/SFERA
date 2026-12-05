@@ -322,6 +322,11 @@ def set_settings(body: dict = Body(...)) -> dict:
             raise HTTPException(400, "нет ключа Gemini: задайте SFERA_GEMINI_KEY в server/.env")
         if new["cloud_model"] not in cloud.models():
             raise HTTPException(400, f"нет облачной модели «{new['cloud_model']}»")
+        # Google показывает в списке и модели, недоступные по этому ключу:
+        # без проверки сервер молча отвечал бы локальной моделью
+        err = cloud.check(new["cloud_model"])
+        if err:
+            raise HTTPException(400, f"модель «{new['cloud_model']}» не отвечает — {err}")
 
     changed = [k for k, v in new.items() if v != getattr(CONFIG, k)]
     for k in changed:
