@@ -154,6 +154,8 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
         return "На сколько поставить таймер?"
     if reason == "empty":
         return None
+    if reason == "noise":
+        return "Не расслышала из-за шума. Скажите погромче или ближе ко мне."
     return "Не поняла. Повторите, пожалуйста."
 
 

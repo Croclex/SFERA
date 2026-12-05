@@ -13,7 +13,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import __version__, mulaw, replies, rules, runtime
+from . import __version__, mulaw, noise, replies, rules, runtime
 from .config import CONFIG
 from .dialog import Dialog
 from .rules import Parsed
@@ -217,6 +217,12 @@ def understand(text: str) -> tuple[Parsed, dict]:
     t0 = time.time()
     if not text.strip():
         return Parsed("none", {"reason": "empty"}), timing
+    # Выдумки Whisper на музыке («ПОЗИТИВНАЯ МУЗЫКА», «Продолжение следует…»)
+    clean, dropped = noise.strip(text)
+    if dropped:
+        if not clean:
+            return Parsed("none", {"reason": "noise"}), timing
+        text = clean
     parsed = rules.parse(text, CONFIG.now())
     timing["rules"] = int((time.time() - t0) * 1000)
     if parsed is None or parsed.intent == "none":
