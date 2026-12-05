@@ -61,6 +61,7 @@ _audio_lock = threading.Lock()
 
 @app.on_event("startup")
 def _load() -> None:
+    from .cloud import Gemini
     from .llm import Llm
     from .stt import Stt
     from .tts import Tts
@@ -70,10 +71,12 @@ def _load() -> None:
     _models["stt"] = Stt(CONFIG.models_dir, CONFIG.stt_model, CONFIG.stt_compute, CONFIG.stt_threads,
                          CONFIG.stt_beam, CONFIG.stt_prompt)
     _models["llm"] = Llm(CONFIG.llm_url, CONFIG.llm_model, CONFIG.llm_timeout, CONFIG.llm_keep_alive) if CONFIG.llm_enabled else None
+    _models["cloud"] = Gemini(CONFIG.gemini_key, CONFIG.cloud_timeout) if CONFIG.gemini_key else None
     llm = _models["llm"]
     print(f"[SFERA] версия {__version__}, модели загружены за {time.time() - t0:.0f} с: STT {CONFIG.stt_model}, TTS "
           f"{CONFIG.tts_speaker}, LLM {CONFIG.llm_model if llm else 'выключена'}"
-          f"{'' if not llm or llm.available() else ' (недоступна: ' + CONFIG.llm_url + ')'}", flush=True)
+          f"{'' if not llm or llm.available() else ' (недоступна: ' + CONFIG.llm_url + ')'}"
+          f"{', облако ' + CONFIG.cloud_model if _models['cloud'] and CONFIG.cloud_model else ''}", flush=True)
     if llm:
         # Модель — в память сразу, в фоне: сервер отвечает на команды по
         # правилам, не дожидаясь её загрузки
@@ -158,6 +161,28 @@ def remember(text: str, parsed: Parsed, reply: str | None) -> None:
         DIALOG.add(text.strip(), parsed.intent, reply)
 
 
+def ask_llm(text: str, timing: dict) -> Parsed | None:
+    """Сначала облачная модель (если выбрана), при её ошибке — локальная.
+    timing["llm"] — всё время LLM (его показывает колонка), llm_cloud — из
+    него время облака: если они разные, облако не ответило и отвечала
+    локальная модель."""
+    from .llm import to_parsed
+    cloud, llm = _models.get("cloud"), _models.get("llm")
+    history = DIALOG.history()
+    t0 = time.time()
+    parsed = None
+    if cloud and CONFIG.cloud_model:
+        j = cloud.ask(CONFIG.cloud_model, text, history)
+        timing["llm_cloud"] = int((time.time() - t0) * 1000)
+        if j:
+            parsed = to_parsed(j, CONFIG.now())
+    if parsed is None and llm:
+        parsed = llm.parse(text, CONFIG.now(), history)
+    if cloud and CONFIG.cloud_model or llm:
+        timing["llm"] = int((time.time() - t0) * 1000)
+    return parsed
+
+
 def understand(text: str) -> tuple[Parsed, dict]:
     """Текст → намерение: сначала правила, потом LLM."""
     timing = {}
@@ -167,14 +192,10 @@ def understand(text: str) -> tuple[Parsed, dict]:
     parsed = rules.parse(text, CONFIG.now())
     timing["rules"] = int((time.time() - t0) * 1000)
     if parsed is None or parsed.intent == "none":
-        llm = _models.get("llm")
-        if llm:
-            t0 = time.time()
-            from_llm = llm.parse(text, CONFIG.now(), DIALOG.history())
-            timing["llm"] = int((time.time() - t0) * 1000)
-            # переспрос правил («на какое время?») точнее, чем «не поняла» от LLM
-            if from_llm and (from_llm.intent != "none" or parsed is None):
-                parsed = from_llm
+        from_llm = ask_llm(text, timing)
+        # переспрос правил («на какое время?») точнее, чем «не поняла» от LLM
+        if from_llm and (from_llm.intent != "none" or parsed is None):
+            parsed = from_llm
     return parsed or Parsed("none"), timing
 
 
@@ -255,12 +276,15 @@ def settings_page() -> Response:
 
 @app.get("/v1/settings")
 def get_settings() -> dict:
-    llm = _models.get("llm")
+    llm, cloud = _models.get("llm"), _models.get("cloud")
     return {
         "version": __version__,
         "values": runtime.current(),
         "options": {"tts_speaker": runtime.SPEAKERS, "stt_model": runtime.STT_MODELS,
-                    "llm_model": llm.models() if llm else [], "tz": runtime.TZ_SUGGESTIONS},
+                    "llm_model": llm.models() if llm else [], "cloud_model": cloud.models() if cloud else [],
+                    "tz": runtime.TZ_SUGGESTIONS},
+        # Без ключа в .env список облачных моделей пуст: страница подскажет
+        "cloud_key": bool(cloud),
         "stt_loading": _stt_loading.is_set(),
     }
 
@@ -280,9 +304,9 @@ def _reload_stt(name: str) -> None:
 
 @app.post("/v1/settings")
 def set_settings(body: dict = Body(...)) -> dict:
-    """Частичное обновление: city, tz, tts_speaker, llm_model, stt_model."""
+    """Частичное обновление: city, tz, tts_speaker, llm_model, cloud_model, stt_model."""
     new = {k: str(body[k]).strip() for k in runtime.EDITABLE if k in body and body[k] is not None}
-    llm = _models.get("llm")
+    llm, cloud = _models.get("llm"), _models.get("cloud")
     if "city" in new and not new["city"]:
         raise HTTPException(400, "пустой город")
     if "tz" in new and not runtime.valid_tz(new["tz"]):
@@ -293,6 +317,11 @@ def set_settings(body: dict = Body(...)) -> dict:
         raise HTTPException(400, f"нет модели распознавания «{new['stt_model']}»")
     if "llm_model" in new and new["llm_model"] != CONFIG.llm_model and (not llm or new["llm_model"] not in llm.models()):
         raise HTTPException(400, f"модель «{new['llm_model']}» не скачана в Ollama (ollama pull …)")
+    if new.get("cloud_model") and new["cloud_model"] != CONFIG.cloud_model:
+        if not cloud:
+            raise HTTPException(400, "нет ключа Gemini: задайте SFERA_GEMINI_KEY в server/.env")
+        if new["cloud_model"] not in cloud.models():
+            raise HTTPException(400, f"нет облачной модели «{new['cloud_model']}»")
 
     changed = [k for k, v in new.items() if v != getattr(CONFIG, k)]
     for k in changed:
@@ -308,7 +337,7 @@ def set_settings(body: dict = Body(...)) -> dict:
         runtime.save()
         print(f"[SFERA] настройки изменены: {', '.join(f'{k}={getattr(CONFIG, k)}' for k in changed)}", flush=True)
     names = {"city": "город", "tz": "часовой пояс", "tts_speaker": "голос", "llm_model": "модель LLM",
-             "stt_model": "распознавание речи"}
+             "cloud_model": "облачная модель", "stt_model": "распознавание речи"}
     return {"changed": [names[k] for k in changed], "values": runtime.current()}
 
 
@@ -338,4 +367,5 @@ def health(request: Request) -> dict:
         return {"ok": bool(_models), "version": __version__}
     llm = _models.get("llm")
     return {"ok": bool(_models), "version": __version__, "stt": CONFIG.stt_model, "llm": bool(llm and llm.available()),
+            "cloud": CONFIG.cloud_model if _models.get("cloud") else "",
             "tts": CONFIG.tts_speaker, "tz": CONFIG.tz, "city": CONFIG.city}

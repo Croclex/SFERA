@@ -1,0 +1,166 @@
+"""Облачная LLM (Gemini): запрос, ответ, повтор без thinkingBudget и
+переход на локальную модель, когда облако не ответило."""
+
+import json
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from sfera_server import app as server
+from sfera_server import cloud
+from sfera_server.dialog import Dialog
+from sfera_server.rules import Parsed
+
+PCM = (np.sin(np.arange(1600) / 5) * 8000).astype("<i2").tobytes()
+
+
+class Resp:
+    def __init__(self, status, body):
+        self.status_code = status
+        self._body = body
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+
+def answer(j: dict) -> Resp:
+    return Resp(200, {"candidates": [{"content": {"parts": [{"text": json.dumps(j, ensure_ascii=False)}]}}]})
+
+
+def test_schema_is_gemini_flavoured():
+    s = cloud.GEMINI_SCHEMA
+    assert s["type"] == "OBJECT" and s["required"] == ["intent"]
+    assert s["properties"]["hour"] == {"type": "INTEGER", "nullable": True}
+    assert s["properties"]["intent"]["type"] == "STRING" and "answer" in s["properties"]["intent"]["enum"]
+
+
+def test_ask_sends_prompt_history_and_key_in_header(monkeypatch):
+    sent = []
+
+    def post(url, headers, timeout, json):
+        sent.append((url, headers, json))
+        return answer({"intent": "answer", "answer": "Семьдесят шесть лет."})
+
+    monkeypatch.setattr(cloud.httpx, "post", post)
+    hist = [{"role": "user", "content": "кто такой эйнштейн"}, {"role": "assistant", "content": "{}"}]
+    j = cloud.Gemini("K", 10).ask("gemini-x", "сколько ему было лет", hist)
+    assert j == {"intent": "answer", "answer": "Семьдесят шесть лет."}
+    url, headers, body = sent[0]
+    assert url.endswith("/models/gemini-x:generateContent") and "K" not in url
+    assert headers == {"x-goog-api-key": "K"}
+    assert [c["role"] for c in body["contents"]] == ["user", "model", "user"]
+    assert body["contents"][-1]["parts"][0]["text"] == "сколько ему было лет"
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+def test_model_that_must_think_is_retried_and_remembered(monkeypatch):
+    sent = []
+
+    def post(url, headers, timeout, json):
+        sent.append(json["generationConfig"])
+        if "thinkingConfig" in json["generationConfig"]:
+            return Resp(400, {"error": {"message": "Budget 0 is invalid. This model only works in thinking mode."}})
+        return answer({"intent": "none"})
+
+    monkeypatch.setattr(cloud.httpx, "post", post)
+    g = cloud.Gemini("K", 10)
+    assert g.ask("gemini-pro", "привет") == {"intent": "none"}
+    assert g.ask("gemini-pro", "привет") == {"intent": "none"}
+    assert ["thinkingConfig" in c for c in sent] == [True, False, False]
+
+
+def test_quota_error_gives_none(monkeypatch):
+    monkeypatch.setattr(cloud.httpx, "post",
+                        lambda url, headers, timeout, json: Resp(429, {"error": {"message": "Quota exceeded"}}))
+    assert cloud.Gemini("K", 10).ask("gemini-x", "привет") is None
+
+
+def test_models_lists_only_text_gemini(monkeypatch):
+    models = [
+        {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"]},
+        {"name": "models/gemma-3-27b-it", "supportedGenerationMethods": ["generateContent"]},
+    ]
+    monkeypatch.setattr(cloud.httpx, "get", lambda url, headers, timeout, params: Resp(200, {"models": models}))
+    assert cloud.Gemini("K", 10).models() == ["gemini-2.5-flash"]
+    assert cloud.Gemini("", 10).models() == []
+
+
+class FakeTts:
+    def synth(self, text):
+        return PCM
+
+
+class FakeCloud:
+    def __init__(self, reply):
+        self.reply, self.calls = reply, []
+
+    def ask(self, model, text, history=None):
+        self.calls.append(model)
+        return self.reply
+
+    def models(self):
+        return ["gemini-2.5-flash"]
+
+
+class FakeLlm:
+    def __init__(self):
+        self.calls = 0
+
+    def parse(self, text, now, history=None):
+        self.calls += 1
+        return Parsed("answer", {"answer": "Локально."})
+
+    def models(self):
+        return ["gemma4:12b"]
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    def make(cloud_reply, cloud_model="gemini-2.5-flash"):
+        monkeypatch.setattr(server.CONFIG, "key", "")
+        monkeypatch.setattr(server.CONFIG, "cloud_model", cloud_model)
+        c, llm = FakeCloud(cloud_reply), FakeLlm()
+        monkeypatch.setattr(server, "_models", {"tts": FakeTts(), "stt": None, "llm": llm, "cloud": c})
+        monkeypatch.setattr(server, "DIALOG", Dialog(300, 6))
+        return TestClient(server.app), c, llm
+    return make
+
+
+def test_cloud_answers_first(setup):
+    client, c, llm = setup({"intent": "answer", "answer": "Из облака."})
+    j = client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()
+    assert j["reply"] == "Из облака." and c.calls == ["gemini-2.5-flash"] and llm.calls == 0
+    assert j["timing_ms"]["llm_cloud"] <= j["timing_ms"]["llm"]
+
+
+def test_falls_back_to_local_when_cloud_fails(setup):
+    client, c, llm = setup(None)
+    j = client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()
+    assert j["reply"] == "Локально." and c.calls and llm.calls == 1
+
+
+def test_no_cloud_model_means_local_only(setup):
+    client, c, llm = setup({"intent": "answer", "answer": "Из облака."}, cloud_model="")
+    assert client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()["reply"] == "Локально."
+    assert c.calls == []
+
+
+def test_settings_offer_and_validate_cloud_models(setup, monkeypatch, tmp_path):
+    client, _, _ = setup(None, cloud_model="")
+    monkeypatch.setattr(server.CONFIG, "models_dir", str(tmp_path))
+    j = client.get("/v1/settings").json()
+    assert j["options"]["cloud_model"] == ["gemini-2.5-flash"] and j["cloud_key"] is True
+    assert client.post("/v1/settings", json={"cloud_model": "gpt-5"}).status_code == 400
+    r = client.post("/v1/settings", json={"cloud_model": "gemini-2.5-flash"}).json()
+    assert r["values"]["cloud_model"] == "gemini-2.5-flash"
+    r = client.post("/v1/settings", json={"cloud_model": ""}).json()  # «не использовать»
+    assert r["values"]["cloud_model"] == ""
+    assert json.loads((tmp_path / "settings.json").read_text())["cloud_model"] == ""

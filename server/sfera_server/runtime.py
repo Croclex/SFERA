@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from .config import CONFIG
 
-EDITABLE = ("city", "tz", "tts_speaker", "llm_model", "stt_model")
+EDITABLE = ("city", "tz", "tts_speaker", "llm_model", "cloud_model", "stt_model")
 SPEAKERS = ["xenia", "baya", "kseniya", "aidar", "eugene"]
 STT_MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo"]
 TZ_SUGGESTIONS = ["Asia/Tbilisi", "Europe/Moscow", "Europe/Kaliningrad", "Europe/Samara", "Asia/Yekaterinburg",
@@ -35,7 +35,8 @@ def load() -> None:
     except (OSError, ValueError):
         return
     for k in EDITABLE:
-        if isinstance(data.get(k), str) and data[k].strip():
+        # cloud_model может быть пустой строкой: облако выключено со страницы
+        if isinstance(data.get(k), str) and (data[k].strip() or k == "cloud_model"):
             setattr(CONFIG, k, data[k].strip())
     print(f"[SFERA] настройки со страницы /settings: {current()}", flush=True)
 

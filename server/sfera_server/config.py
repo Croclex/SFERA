@@ -12,7 +12,7 @@ def _env(name: str, default: str) -> str:
 
 @dataclass
 class Config:
-    # city, tz, tts_speaker, llm_model, stt_model меняются на лету со страницы
+    # city, tz, tts_speaker, llm_model, cloud_model, stt_model меняются на лету со страницы
     # /settings (runtime.py) и сохраняются в settings.json
     tz: str = _env("SFERA_TZ", "Asia/Tbilisi")
     # Ключ доступа: если задан, каждый запрос должен нести заголовок X-Sfera-Key
@@ -36,6 +36,12 @@ class Config:
     llm_model: str = _env("SFERA_LLM_MODEL", "gemma4:12b")
     llm_timeout: float = float(_env("SFERA_LLM_TIMEOUT", "30"))
     llm_keep_alive: str = _env("SFERA_LLM_KEEP_ALIVE", "24h")
+    # Облачная LLM (Google Gemini, cloud.py): ключ из AI Studio и модель.
+    # Модель пустая — облако не используется. Выбранная модель отвечает
+    # первой, локальная из Ollama — если облако не ответило
+    gemini_key: str = _env("SFERA_GEMINI_KEY", "")
+    cloud_model: str = _env("SFERA_CLOUD_MODEL", "")
+    cloud_timeout: float = float(_env("SFERA_CLOUD_TIMEOUT", "10"))
     # Синтез ответов (Silero)
     tts_speaker: str = _env("SFERA_TTS_SPEAKER", "xenia")
     audio_ttl_s: int = int(_env("SFERA_AUDIO_TTL", "3600"))

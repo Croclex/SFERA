@@ -61,6 +61,9 @@ button:disabled{opacity:.55}
     <label for="llm">Модель LLM <small>(Ollama)</small></label>
     <select id="llm"></select>
     <p class="hint">Отвечает на свободные вопросы. Старая модель выгружается из памяти, новая загружается за 10–20 с.</p>
+    <label for="cloud">Облачная модель <small>(Google Gemini)</small></label>
+    <select id="cloud"></select>
+    <p class="hint" id="cloudhint">Если выбрана, отвечает первой; не ответила (нет сети, кончился бесплатный лимит) — отвечает локальная. В облако уходят фраза и недавний разговор.</p>
     <label for="stt">Распознавание речи <small>(Whisper)</small></label>
     <select id="stt"></select>
     <p class="hint">Крупнее — точнее, но медленнее. Смена модели — до минуты (скачивание при первом выборе).</p>
@@ -102,6 +105,10 @@ async function load() {
   fill($('voice'), j.options.tts_speaker, j.values.tts_speaker);
   fill($('llm'), j.options.llm_model, j.values.llm_model);
   fill($('stt'), j.options.stt_model, j.values.stt_model);
+  fill($('cloud'), ['', ...j.options.cloud_model], j.values.cloud_model);
+  $('cloud').options[0].textContent = '— не использовать —';
+  $('cloud').disabled = !j.cloud_key && !j.values.cloud_model;
+  if (!j.cloud_key) $('cloudhint').textContent = 'Нужен ключ из Google AI Studio: SFERA_GEMINI_KEY в server/.env, затем перезапуск сервера.';
   $('status').textContent = `Версия сервера ${j.version}` + (j.stt_loading ? ' · загружается модель распознавания…' : '');
   $('login').hidden = true; $('form').hidden = false;
 }
@@ -124,7 +131,7 @@ $('form').onsubmit = async e => {
   e.preventDefault();
   $('save').disabled = true; $('msg').textContent = 'Сохраняю…'; $('msg').className = '';
   const body = {city: $('city').value.trim(), tz: $('tz').value.trim(), tts_speaker: $('voice').value,
-                llm_model: $('llm').value, stt_model: $('stt').value};
+                llm_model: $('llm').value, cloud_model: $('cloud').value, stt_model: $('stt').value};
   try {
     const j = await (await api('/v1/settings', {method: 'POST', body: JSON.stringify(body)})).json();
     $('msg').className = 'ok';
