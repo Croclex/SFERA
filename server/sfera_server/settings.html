@@ -28,6 +28,16 @@ button:disabled{opacity:.55}
 #msg{min-height:1.4em;margin-top:10px}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
 #status{font-size:.9em;color:var(--muted)}
+/* компьютер и планшет в горизонтальной ориентации: карточки в одну строку */
+@media (min-width:900px) and (orientation:landscape){
+  body{padding:24px 32px}
+  main{max-width:1240px}
+  #login{max-width:420px;margin:0 auto 14px}
+  .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;margin-bottom:16px}
+  .cards .card{margin-bottom:0}
+  .cards .col{display:flex;flex-direction:column;gap:16px}
+  #save{width:auto;min-width:240px;margin-top:0}
+}
 </style>
 </head>
 <body>
@@ -44,6 +54,8 @@ button:disabled{opacity:.55}
 </div>
 
 <form id="form" hidden>
+  <div class="cards">
+  <div class="col">
   <div class="card">
     <label for="city">Город по умолчанию <small>(для погоды)</small></label>
     <input id="city" required>
@@ -57,6 +69,7 @@ button:disabled{opacity:.55}
     <div class="row"><select id="voice"></select><button type="button" class="sec" id="listen">▶ Послушать</button></div>
     <p class="hint">Короткие фразы самой колонки (время, «будильников нет») остаются голосом из её памяти.</p>
   </div>
+  </div>
   <div class="card">
     <label for="llm">Модель LLM <small>(Ollama)</small></label>
     <select id="llm"></select>
@@ -67,6 +80,7 @@ button:disabled{opacity:.55}
     <label for="stt">Распознавание речи <small>(Whisper)</small></label>
     <select id="stt"></select>
     <p class="hint">Крупнее — точнее, но медленнее. Смена модели — до минуты (скачивание при первом выборе).</p>
+  </div>
   </div>
   <button id="save">Сохранить</button>
   <p id="msg"></p>
