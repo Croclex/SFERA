@@ -8,6 +8,7 @@
 #include "led.h"
 #include "log.h"
 #include "ota.h"
+#include "radio.h"
 #include "server_link.h"
 #include "settings.h"
 #include "voice.h"
@@ -90,6 +91,13 @@ void runCommand(const Command *cmd, const DetectionEvent &ev) {
     enterWaitWake();
     return;
   }
+  // Команда, сказанная поверх радио («Громче»): разговор на этом кончается,
+  // радио продолжит играть, когда доиграет ответ
+  if (Radio::paused()) {
+    Console::printf("[ASR] команда выполнена → продолжаю радио\n");
+    enterWaitWake();
+    return;
+  }
   enterListening(millis(), flashMs + busyMs);
   // Следующая фраза, если команда сама не ждёт ответа сервера (погода, остаток
   // таймера): новый запрос отменил бы её, а запись начнётся после ответа
@@ -159,6 +167,12 @@ void decidePhrase() {
   Backend::decide(p.gen, true);
 }
 
+// Команды, которые во время звонка работают без wake word
+bool isRingCommand(const char *label) {
+  return !strcmp(label, "stop") || !strcmp(label, "snooze") || !strcmp(label, "cancel_alarm") ||
+         !strcmp(label, "cancel_timer");
+}
+
 void handle(const DetectionEvent &ev, uint32_t now) {
   const char *src = ev.simulated ? " (serial)" : "";
 
@@ -170,9 +184,19 @@ void handle(const DetectionEvent &ev, uint32_t now) {
     return;
   }
 
+  // Во время звонка «Стоп»/«Отбой», «Отложи», «Отмени будильник/таймер» —
+  // сразу, без wake word и даже поверх писка звонка. Иначе в ожидании wake
+  // word команды отбрасываются, а сонный человек говорит просто «Стоп».
+  if (Alarms::ringing() && isRingCommand(ev.label)) {
+    Console::printf("[ASR] '%s' %.2f%s во время звонка → выполняю без wake word\n", ev.label, ev.confidence, src);
+    runCommand(Commands::find(ev.label), ev);
+    return;
+  }
+
   // Не реагируем на собственные сигналы колонки. Кроме wake word во время
-  // звонка: звонок играет почти без пауз, и иначе его не остановить
-  if (!ev.simulated && AudioOut::isBusy() && !(isWake && Alarms::ringing())) {
+  // звонка и радио: они играют почти без пауз, и иначе их не остановить.
+  // Команды без wake word во время радио не принимаются — их говорит диктор
+  if (!ev.simulated && AudioOut::isBusy() && !(isWake && (Alarms::ringing() || Radio::playing()))) {
     Console::printf("[ASR] '%s' %.2f проигнорировано: играет звук\n", ev.label, ev.confidence);
     return;
   }
@@ -195,6 +219,8 @@ void handle(const DetectionEvent &ev, uint32_t now) {
     if (isWake) {
       Console::printf("[ASR] wake word '%s' %.2f%s → слушаю команду %d с\n", ev.label, ev.confidence, src,
                       LISTEN_WINDOW_MS / 1000);
+      // Радио — на паузу: фразу надо расслышать. Продолжится, когда разговор кончится
+      if (Radio::playing()) Radio::pause();
       AudioOut::playWake();
       enterListening(now);
       startPhrase();
@@ -302,6 +328,8 @@ bool apply(const Backend::Result &r) {
     }
     return true;
   }
+  // «Выключи радио»; «Отбой», «Стоп» — тоже (кроме звонка: им выключают его)
+  if (!strcmp(i, "radio_stop") || (!strcmp(i, "bye") && !Alarms::ringing())) Radio::stop();
   // «Стоп», «Отбой», «Выключи» во время звонка — выключить его
   if (!strcmp(i, "bye") && Alarms::ringing()) {
     Alarms::stopRinging();
@@ -398,11 +426,24 @@ void handleResult(Backend::Result &r, uint32_t now) {
     Backend::freeAudio(r);
   }
 
+  // «Включи радио Маяк»: станция заиграет после ответа «Включаю радио Маяк»
+  // (поток встанет в очередь звука за ним). Не нашлась — пути нет, только ответ
+  const bool radioOn = r.kind == Backend::Kind::Phrase && r.radioPath[0] &&
+                       (!strcmp(r.intent, "radio_play") || !strcmp(r.intent, "radio_next"));
+  if (radioOn) Radio::play(r.radioPath, r.station);
+
   // «Отбой», «всё, спасибо» — прощание и конец разговора: больше не слушаем
   // «Обнови прошивку» — тоже: дальше колонка говорит сама и, возможно,
-  // перезагрузится
-  if (!strcmp(r.intent, "bye") || !strcmp(r.intent, "update_check")) {
+  // перезагрузится. Радио — тоже конец разговора: дальше оно играет
+  if (!strcmp(r.intent, "bye") || !strcmp(r.intent, "update_check") || radioOn) {
     Console::printf("[ASR] конец разговора → жду wake word\n");
+    enterWaitWake();
+    return;
+  }
+
+  // Вопрос поверх радио («Какая погода?»): ответ — и радио дальше
+  if (Radio::paused()) {
+    Console::printf("[ASR] ответ → продолжаю радио\n");
     enterWaitWake();
     return;
   }
@@ -432,6 +473,7 @@ void Assistant::setCollect(bool on) {
   s_collect = on;
   if (on) {
     if (phraseActive()) Backend::cancel();
+    Radio::stop();
     AudioOut::stop();
     enterWaitWake();
   }
@@ -451,6 +493,12 @@ void Assistant::update(uint32_t now) {
 
   Backend::Result r;
   while (Backend::poll(r)) handleResult(r, now);
+
+  // Радио на паузе, а разговор кончился и колонка молчит — продолжить
+  if (s_state == State::WaitWake && Radio::paused() && !s_collect && !Alarms::ringing() && !Ota::installing() &&
+      !AudioOut::isBusy() && !Backend::busy()) {
+    Radio::resume();
+  }
 
   // Фраза записана: плата, сервер или никуда
   if (s_state == State::Listening) decidePhrase();

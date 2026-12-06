@@ -282,11 +282,42 @@ def parse(text: str, now: datetime) -> Parsed | None:
     if step:
         return step
 
+    radio = _radio(toks, text)
+    if radio:
+        return radio
+
     if _has(toks, "музык", "песн", "трек", "плейлист", "альбом", "исполнител") and \
             _has(toks, "постав", "включ", "сыграй", "играй", "запусти"):
         return Parsed("music_play", {"query": _music_query(toks)})
 
     return None
+
+
+# --- Радио ---------------------------------------------------------------------------
+RADIO_STEMS = ("радио", "радиостанц", "станци", "фм", "fm")
+PLAY_STEMS = ("включ", "постав", "запусти", "вруби", "играй", "сыграй", "давай", "хочу")
+NEXT_STEMS = ("следующ", "друг", "переключ", "смени", "поменя")
+RADIO_FILLER = {"пожалуйста", "мне", "нам", "сфера", "на", "какое", "нибудь", "какую", "любое", "любую", "ну", "а",
+                "можно", "можешь", "послушать", "слушать", "ка"}
+
+
+def _radio(toks: list, text: str) -> Parsed | None:
+    """«Включи радио Маяк», «поставь Европу Плюс», «выключи радио»,
+    «следующая станция». Станцию по названию выбирает radio.choose: query —
+    фраза без глаголов и служебных слов (для поиска по каталогу), text —
+    фраза целиком (для названий вроде «Русское радио»)."""
+    from . import radio
+    strs = [t for t in toks if isinstance(t, str)]
+    has_radio = _has(strs, *RADIO_STEMS)
+    if has_radio and (any(t in CANCEL for t in strs) or _has(strs, "заткн", "хватит")):
+        return Parsed("radio_stop")
+    if has_radio and _has(strs, *NEXT_STEMS):
+        return Parsed("radio_next")
+    if not has_radio and not (_has(strs, *PLAY_STEMS) and radio.match(text)):
+        return None
+    query = [str(t) for t in toks
+             if not (isinstance(t, str) and (t.startswith(PLAY_STEMS) or t.startswith(RADIO_STEMS) or t in RADIO_FILLER))]
+    return Parsed("radio_play", {"query": " ".join(query), "text": " ".join(str(t) for t in toks)})
 
 
 def _volume_step(toks: list) -> Parsed | None:

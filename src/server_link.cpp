@@ -594,6 +594,8 @@ bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   r.steps = s["steps"] | 0;
   strlcpy(r.note, s["text"] | "", sizeof(r.note));
   strlcpy(r.tz, doc["tz"] | "", sizeof(r.tz));
+  strlcpy(r.radioPath, s["stream"] | "", sizeof(r.radioPath));
+  strlcpy(r.station, s["name"] | "", sizeof(r.station));
   JsonObject t = doc["timing_ms"];
   tm.stt = t["stt"] | -1;
   tm.rules = t["rules"] | -1;
@@ -892,6 +894,15 @@ String Backend::remote() {
 }
 
 bool Backend::hasKey() { return s_key[0]; }
+
+int Backend::targets(String base[2], String &key) {
+  const Endpoints e = snapshot();
+  int t[2], n;
+  order(e, t, n);
+  for (int i = 0; i < n; i++) base[i] = e.base[t[i]];
+  key = e.key;
+  return n;
+}
 
 void Backend::setAddress(const String &hostPort) {
   const String a = normalize(hostPort, false);

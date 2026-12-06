@@ -32,6 +32,8 @@ struct Result {
   int steps;     // volume_up / volume_down: на сколько шагов
   char note[64];  // reminder_set: о чём напомнить
   char tz[48];    // часовой пояс сервера (POSIX TZ) — колонка подстраивает свои часы
+  char radioPath[128];  // radio_play / radio_next: путь потока станции (/v1/radio/stream?id=…)
+  char station[48];     // её название (для лога)
   // голос ответа: PCM 16 кГц моно в PSRAM, владелец — получатель. Либо pcm
   // (уже скачан целиком), либо stream (ещё скачивается, получатель — его
   // слушатель: AudioOut::playStream или freeAudio). samples — длина ответа.
@@ -99,6 +101,10 @@ void decide(uint32_t gen, bool send);
 
 // Готовый ответ. pcm в нём нужно отдать AudioOut::playBuffer или free().
 bool poll(Result &out);
+
+// Адреса сервера в порядке, в каком их пробовать сейчас (тот, что сработал
+// последним, — первым), и ключ доступа. Для потока радио. Возвращает число адресов.
+int targets(String base[2], String &key);
 
 // `server` в мониторе: оба адреса и их /v1/health (печатает задача связи)
 void printStatus();

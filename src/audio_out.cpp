@@ -19,6 +19,7 @@ struct Item {
   int16_t *pcm;      // буфер: PCM моно (освобождается после проигрывания)
   uint32_t samples;  // буфер: число сэмплов
   AudioStream *stream;  // голос, который ещё скачивается
+  LiveStream *live;     // радио: звук без конца
 };
 
 constexpr size_t CHUNK = 256;      // стерео-кадров за один write
@@ -29,6 +30,7 @@ QueueHandle_t s_queue = nullptr;
 std::atomic<int> s_pending{0};
 std::atomic<uint32_t> s_quietAt{0};
 std::atomic<bool> s_abort{false};
+std::atomic<bool> s_liveOn{false};  // сейчас играет радио
 // Общий множитель громкости 0…1 (из шага, см. VOLUME_CURVE). Не std::atomic<float>: в этой
 // сборке он отдавал неверное значение и колонка молчала, хотя данные на DIN
 // шли. Запись выровненного 32-битного float на Xtensa и так атомарна.
@@ -147,12 +149,59 @@ void writeStream(const Item &it) {
   if (waits) Console::printf("[SPK] загрузка не успевала: %lu пауз в ответе\n", (unsigned long)waits);
 }
 
+// Радио: играет, пока его не прервут (stop) или пока в очереди не появится
+// другой звук — сигнал, голос, звонок. Тогда радио уступает: поток брошен
+// (abandoned), задача радио ставит его на паузу, а Assistant возобновит.
+void writeLive(const Item &it) {
+  static int16_t mono[CHUNK];
+  static int16_t buf[CHUNK * 2];
+  LiveStream *st = it.live;
+  const uint32_t prebuf = (uint32_t)SPK_SAMPLE_RATE * RADIO_PREBUFFER_MS / 1000;
+  uint32_t waits = 0;
+  bool buffering = true;
+  s_liveOn = true;
+  while (!s_abort && !st->cut.load()) {
+    if (uxQueueMessagesWaiting(s_queue) > 0) {
+      Console::printf("[SPK] радио уступает другому звуку\n");
+      break;
+    }
+    const bool fin = st->closed.load();
+    const uint32_t avail = st->available();
+    if (fin && !avail) break;
+    if (buffering) {
+      if (!fin && avail < prebuf) {
+        vTaskDelay(pdMS_TO_TICKS(10));  // I2S тем временем выдаёт тишину
+        continue;
+      }
+      buffering = false;
+    }
+    if (!avail) {  // поток не успевает — снова набрать запас
+      buffering = true;
+      waits++;
+      continue;
+    }
+    const size_t n = st->read(mono, CHUNK);
+    const float gain = s_gain;  // громкость меняется на ходу
+    for (size_t k = 0; k < n; k++) {
+      const int16_t v = (int16_t)(mono[k] * gain);
+      buf[2 * k] = v;
+      buf[2 * k + 1] = v;
+    }
+    writeStereo(buf, n);
+  }
+  s_liveOn = false;
+  if (waits) Console::printf("[SPK] радио: поток не успевал %lu раз\n", (unsigned long)waits);
+}
+
 void speakerTask(void *) {
   Item it;
   for (;;) {
     if (xQueueReceive(s_queue, &it, portMAX_DELAY) != pdTRUE) continue;
     s_abort = false;
-    if (it.stream) {
+    if (it.live) {
+      writeLive(it);
+      it.live->drop();
+    } else if (it.stream) {
       writeStream(it);
       it.stream->drop();
     } else if (it.pcm) {
@@ -222,18 +271,18 @@ bool AudioOut::begin() {
 }
 
 void AudioOut::tone(uint16_t freqHz, uint16_t ms) {
-  Item it{freqHz, ms, {0}, nullptr, 0, nullptr};
+  Item it{freqHz, ms, {0}, nullptr, 0, nullptr, nullptr};
   enqueue(it);
 }
 
 bool AudioOut::playFile(const char *path) {
-  Item it{0, 0, {0}, nullptr, 0, nullptr};
+  Item it{0, 0, {0}, nullptr, 0, nullptr, nullptr};
   strlcpy(it.path, path, sizeof(it.path));
   return enqueue(it);
 }
 
 bool AudioOut::playBuffer(int16_t *pcm, size_t samples) {
-  Item it{0, 0, {0}, pcm, (uint32_t)samples, nullptr};
+  Item it{0, 0, {0}, pcm, (uint32_t)samples, nullptr, nullptr};
   if (!pcm || !samples || !enqueue(it)) {
     free(pcm);
     return false;
@@ -243,13 +292,25 @@ bool AudioOut::playBuffer(int16_t *pcm, size_t samples) {
 
 bool AudioOut::playStream(AudioStream *stream) {
   if (!stream) return false;
-  Item it{0, 0, {0}, nullptr, 0, stream};
+  Item it{0, 0, {0}, nullptr, 0, stream, nullptr};
   if (!enqueue(it)) {
     stream->drop();
     return false;
   }
   return true;
 }
+
+bool AudioOut::playLive(LiveStream *live) {
+  if (!live) return false;
+  Item it{0, 0, {0}, nullptr, 0, nullptr, live};
+  if (!enqueue(it)) {
+    live->drop();
+    return false;
+  }
+  return true;
+}
+
+bool AudioOut::liveOn() { return s_liveOn.load(); }
 
 void AudioOut::stop() {
   if (!s_queue) return;
@@ -259,6 +320,7 @@ void AudioOut::stop() {
   while (xQueueReceive(s_queue, &it, 0) == pdTRUE) {
     free(it.pcm);
     if (it.stream) it.stream->drop();
+    if (it.live) it.live->drop();
     s_pending--;
   }
   s_abort = true;

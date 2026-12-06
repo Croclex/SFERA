@@ -9,6 +9,7 @@ import os
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
+from . import radio
 from .config import CONFIG
 
 EDITABLE = ("city", "tz", "tts_speaker", "llm_model", "cloud_model", "stt_model")
@@ -38,14 +39,15 @@ def load() -> None:
         # cloud_model может быть пустой строкой: облако выключено со страницы
         if isinstance(data.get(k), str) and (data[k].strip() or k == "cloud_model"):
             setattr(CONFIG, k, data[k].strip())
-    print(f"[SFERA] настройки со страницы /settings: {current()}", flush=True)
+    radio.load(data)
+    print(f"[SFERA] настройки со страницы /settings: {current()}, станций радио {len(radio.STATIONS)}", flush=True)
 
 
 def save() -> None:
     os.makedirs(CONFIG.models_dir, exist_ok=True)
     tmp = path() + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(current(), f, ensure_ascii=False, indent=1)
+        json.dump({**current(), **radio.export()}, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path())
 
 

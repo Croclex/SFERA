@@ -18,6 +18,7 @@
 #include "led.h"
 #include "log.h"
 #include "ota.h"
+#include "radio.h"
 #include "server_link.h"
 #include "settings.h"
 #include "setup_portal.h"
@@ -152,7 +153,8 @@ static void printHelp() {
       "  alarm del ЧЧ:ММ | clear | stop — удалить / удалить все / выключить звонок\n"
       "  timer <сек>   — таймер, timer off — отменить\n"
       "  setup         — точка доступа для настройки с телефона, setup off — выключить\n"
-      "  ota           — обновление прошивки: ota check — проверить GitHub, ota update — обновить\n");
+      "  ota           — обновление прошивки: ota check — проверить GitHub, ota update — обновить\n"
+      "  radio         — радио: состояние; radio stop — выключить; radio <путь> — поток с сервера\n");
 }
 
 static void showLevel() {
@@ -348,6 +350,9 @@ static void handleLine(char *line) {
   else if (!strcmp(line, "ota") && arg && !strcmp(arg, "check")) Ota::check(Ota::Source::Serial, false);
   else if (!strcmp(line, "ota") && arg && !strcmp(arg, "update")) Ota::check(Ota::Source::Serial, true);
   else if (!strcmp(line, "ota")) Ota::printStatus();
+  else if (!strcmp(line, "radio") && arg && !strcmp(arg, "stop")) Radio::stop();
+  else if (!strcmp(line, "radio") && arg && *arg == '/') Radio::play(arg, arg);
+  else if (!strcmp(line, "radio")) Radio::printStatus();
   else if (!strcmp(line, "setup") && arg && !strcmp(arg, "off")) Portal::stop();
   else if (!strcmp(line, "setup")) Portal::start("по команде");
   else if (*line) Console::printf("Неизвестная команда '%s'. Введите help\n", line);
@@ -411,6 +416,7 @@ void setup() {
   Assistant::begin(s_events);
   WallClock::begin();
   Backend::begin();
+  Radio::begin();
   Alarms::begin();
   Portal::begin();
   Ota::begin();

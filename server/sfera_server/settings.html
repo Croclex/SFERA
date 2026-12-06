@@ -28,6 +28,12 @@ button:disabled{opacity:.55}
 #msg{min-height:1.4em;margin-top:10px}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
 #status{font-size:.9em;color:var(--muted)}
+.list{list-style:none;margin:.4em 0 0;padding:0}
+.list li{display:flex;align-items:center;gap:6px;padding:7px 0;border-bottom:1px solid var(--line)}
+.list li:last-child{border-bottom:0}
+.list .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.list .meta{color:var(--muted);font-size:.82em;white-space:nowrap}
+.icon{padding:5px 10px;font-size:.95em;background:transparent;color:var(--accent);border:1px solid var(--line)}
 /* компьютер и планшет в горизонтальной ориентации: карточки в одну строку */
 @media (min-width:900px) and (orientation:landscape){
   body{padding:24px 32px}
@@ -36,6 +42,9 @@ button:disabled{opacity:.55}
   .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;margin-bottom:16px}
   .cards .card{margin-bottom:0}
   .cards .col{display:flex;flex-direction:column;gap:16px}
+  .cards .wide{grid-column:1/-1}
+  #stations{columns:2;column-gap:28px}
+  #stations li{break-inside:avoid}
   #save{width:auto;min-width:240px;margin-top:0}
 }
 </style>
@@ -80,6 +89,15 @@ button:disabled{opacity:.55}
     <label for="stt">Распознавание речи <small>(Whisper)</small></label>
     <select id="stt"></select>
     <p class="hint">Крупнее — точнее, но медленнее. Смена модели — до минуты (скачивание при первом выборе).</p>
+  </div>
+  <div class="card wide">
+    <label>Радио</label>
+    <p class="hint">«Включи радио Маяк», «следующая станция», «выключи радио». Без названия играет последняя станция; «следующая» — по порядку списка. Изменения списка сохраняются сразу.</p>
+    <ul class="list" id="stations"></ul>
+    <label for="rq">Добавить станцию <small>(поиск по каталогу Radio Browser)</small></label>
+    <div class="row"><input id="rq" placeholder="Например: джаз, Монте-Карло, Relax"><button type="button" class="sec" id="rfind">Найти</button></div>
+    <ul class="list" id="rres"></ul>
+    <p id="rmsg" class="hint"></p>
   </div>
   </div>
   <button id="save">Сохранить</button>
@@ -127,7 +145,6 @@ async function load() {
   $('login').hidden = true; $('form').hidden = false;
 }
 
-$('enter').onclick = () => { key = $('key').value.trim(); localStorage.setItem('sferaKey', key); load().catch(() => {}); };
 $('key').onkeydown = e => { if (e.key === 'Enter') $('enter').click(); };
 
 $('listen').onclick = async () => {
@@ -155,7 +172,69 @@ $('form').onsubmit = async e => {
   $('save').disabled = false;
 };
 
-if (key) load().catch(() => {}); else showLogin();
+let stations = [];
+
+function esc(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
+
+function renderStations() {
+  $('stations').innerHTML = stations.map((s, i) =>
+    `<li><span class="name">${esc(s.name)}</span>` +
+    (i ? `<button type="button" class="icon" data-up="${i}" title="Выше">↑</button>` : '') +
+    `<button type="button" class="icon" data-del="${i}" title="Убрать">✕</button></li>`).join('') ||
+    '<li class="meta">Станций нет — добавьте через поиск.</li>';
+}
+
+async function loadRadio() {
+  stations = (await (await api('/v1/radio/stations')).json()).stations;
+  renderStations();
+}
+
+async function saveStations(list, note) {
+  try {
+    stations = (await (await api('/v1/radio/stations', {method: 'POST', body: JSON.stringify({stations: list})})).json()).stations;
+    renderStations();
+    $('rmsg').className = 'hint ok'; $('rmsg').textContent = note;
+  } catch (e) { if (e.message !== '401') { $('rmsg').className = 'hint bad'; $('rmsg').textContent = e.message; } }
+}
+
+$('stations').onclick = e => {
+  const up = e.target.dataset.up, del = e.target.dataset.del;
+  if (up !== undefined) {
+    const l = stations.slice(); const i = +up; [l[i - 1], l[i]] = [l[i], l[i - 1]];
+    saveStations(l, 'Порядок сохранён.');
+  } else if (del !== undefined) {
+    const s = stations[+del];
+    saveStations(stations.filter((_, i) => i !== +del), `«${s.name}» убрана.`);
+  }
+};
+
+let found = [];
+$('rfind').onclick = async () => {
+  const q = $('rq').value.trim();
+  if (!q) return;
+  $('rfind').disabled = true; $('rmsg').className = 'hint'; $('rmsg').textContent = 'Ищу…'; $('rres').innerHTML = '';
+  try {
+    found = (await (await api('/v1/radio/search?q=' + encodeURIComponent(q))).json()).results;
+    $('rmsg').textContent = found.length ? '' : 'Ничего не нашлось.';
+    $('rres').innerHTML = found.map((s, i) =>
+      `<li><span class="name">${esc(s.name)}</span><span class="meta">${esc([s.country, s.codec, s.bitrate ? s.bitrate + ' кбит/с' : ''].filter(Boolean).join(' · '))}</span>` +
+      `<button type="button" class="icon" data-add="${i}" title="Добавить">+</button></li>`).join('');
+  } catch (e) { if (e.message !== '401') { $('rmsg').className = 'hint bad'; $('rmsg').textContent = e.message; } }
+  $('rfind').disabled = false;
+};
+$('rq').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('rfind').click(); } };
+$('rres').onclick = e => {
+  const i = e.target.dataset.add;
+  if (i === undefined) return;
+  const s = found[+i];
+  if (stations.some(x => x.id === s.id)) { $('rmsg').textContent = `«${s.name}» уже в списке.`; return; }
+  saveStations([...stations, {id: s.id, name: s.name, url: s.url}], `«${s.name}» добавлена. Скажите: «Включи радио ${s.name}».`);
+  e.target.closest('li').remove();
+};
+
+const loadAll = () => load().then(loadRadio);
+$('enter').onclick = () => { key = $('key').value.trim(); localStorage.setItem('sferaKey', key); loadAll().catch(() => {}); };
+if (key) loadAll().catch(() => {}); else showLogin();
 </script>
 </body>
 </html>

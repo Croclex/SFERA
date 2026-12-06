@@ -142,7 +142,14 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
     if i == "volume_down":
         return "Сделала тише."
     if i == "music_play":
-        return "Музыка пока не подключена."
+        return "Своей музыки пока нет, но могу включить радио. Скажите: включи радио."
+    if i in ("radio_play", "radio_next"):
+        if s.get("say"):
+            return f"Включаю {s['say']}."
+        q = s.get("query", "")
+        return f"Не нашла радиостанцию {q}." if q else "Не нашла радиостанцию."
+    if i == "radio_stop":
+        return "Выключила радио."
     if i == "answer":
         return s.get("answer") or "Не знаю, что ответить."
     reason = s.get("reason", "")

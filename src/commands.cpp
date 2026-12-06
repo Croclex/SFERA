@@ -5,6 +5,7 @@
 #include "config.h"
 #include "led.h"
 #include "log.h"
+#include "radio.h"
 #include "server_link.h"
 #include "settings.h"
 #include "voice.h"
@@ -61,6 +62,8 @@ static uint32_t cmdVolumeDown() { return changeVolume(-1); }
 // «Стоп» выключает звонок будильника или таймера и прерывает то, что колонка
 // говорит или играет
 static uint32_t cmdStop() {
+  // Звонок поверх радио: «Стоп» выключает звонок, радио потом продолжится
+  if (!Alarms::ringing()) Radio::stop();
   Alarms::stopRinging();
   AudioOut::stop();
   return 0;

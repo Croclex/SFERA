@@ -8,12 +8,13 @@ import hmac
 import json
 import threading
 import time
+import urllib.parse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import __version__, mulaw, noise, replies, rules, runtime
+from . import __version__, mulaw, noise, radio, replies, rules, runtime
 from .config import CONFIG
 from .dialog import Dialog
 from .rules import Parsed
@@ -134,7 +135,7 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt:
     out = {
         "text": text,
         "intent": parsed.intent,
-        "slots": {k: v for k, v in parsed.slots.items() if k not in ("reason", "answer")},
+        "slots": {k: v for k, v in parsed.slots.items() if k not in ("reason", "answer", "say")},
         "reply": reply,
         "audio": None if inline else _store_audio(pcm),
         "audio_ms": len(pcm) // 2 * 1000 // RATE,
@@ -230,7 +231,25 @@ def understand(text: str) -> tuple[Parsed, dict]:
         # переспрос правил («на какое время?») точнее, чем «не поняла» от LLM
         if from_llm and (from_llm.intent != "none" or parsed is None):
             parsed = from_llm
-    return parsed or Parsed("none"), timing
+    parsed = parsed or Parsed("none")
+    if parsed.intent in ("radio_play", "radio_next"):
+        t0 = time.time()
+        pick_station(parsed)
+        timing["radio"] = int((time.time() - t0) * 1000)
+    return parsed, timing
+
+
+def pick_station(parsed: Parsed) -> None:
+    """Станция для radio_play / radio_next: слоты name, say и stream — путь
+    потока для колонки. Не нашлась — слотов нет, колонка ничего не включает."""
+    st = radio.choose(parsed.intent, parsed.slots.get("query", ""), parsed.slots.get("text", ""))
+    parsed.slots.pop("text", None)
+    if not st:
+        return
+    radio.remember(st)
+    runtime.save()
+    parsed.slots.update({"station": st["id"], "name": st["name"], "say": radio.say_name(st),
+                         "stream": "/v1/radio/stream?id=" + urllib.parse.quote(st["id"])})
 
 
 @app.post("/v1/utterance")
@@ -304,6 +323,51 @@ def audio(aid: str) -> Response:
     if not hit:
         raise HTTPException(404, "нет такого ответа (истёк срок хранения)")
     return Response(hit[1], media_type="application/octet-stream")
+
+
+# --- Радио -----------------------------------------------------------------------
+@app.get("/v1/radio/stream")
+def radio_stream(request: Request, id: str) -> StreamingResponse:
+    """Поток станции для колонки: µ-law 16 кГц моно без конца (docs/PROTOCOL.md).
+    Колонка просит его по HTTP/1.0 — тело идёт без chunked, до закрытия."""
+    st = radio.lookup(id) or {"id": id, "name": id}
+    url = radio.resolve(st)
+    if not url:
+        raise HTTPException(404, "нет такой станции")
+    print(f"[RADIO] колонка {request.client.host if request.client else '?'} слушает «{st['name']}»", flush=True)
+    client = request.client.host if request.client else ""
+    return StreamingResponse(radio.stream(url, client), media_type="audio/basic",
+                             headers={"X-Sfera-Audio": "mulaw", "Cache-Control": "no-store"})
+
+
+@app.get("/v1/radio/stations")
+def radio_stations() -> dict:
+    return {"stations": [{"id": s["id"], "name": s["name"]} for s in radio.STATIONS], "last": radio.LAST}
+
+
+@app.post("/v1/radio/stations")
+def set_radio_stations(body: dict = Body(...)) -> dict:
+    """Весь список станций со страницы настроек (порядок — для «следующая станция»)."""
+    items = body.get("stations")
+    if not isinstance(items, list) or len(items) > 50:
+        raise HTTPException(400, "нужен список stations (до 50 станций)")
+    clean = [s for s in (radio.sanitize(x) for x in items) if s]
+    if len(clean) != len(items):
+        raise HTTPException(400, "у каждой станции нужны id и название")
+    radio.STATIONS = clean
+    runtime.save()
+    print(f"[SFERA] станции радио: {', '.join(s['name'] for s in clean) or 'нет'}", flush=True)
+    return radio_stations()
+
+
+@app.get("/v1/radio/search")
+def radio_search(q: str) -> dict:
+    if not q.strip():
+        raise HTTPException(400, "пустой запрос")
+    try:
+        return {"results": radio.search(q.strip(), 10)}
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
 
 
 # --- Настройки на лету (страница /settings) ------------------------------------
