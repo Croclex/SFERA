@@ -108,3 +108,10 @@ def test_bye_clears_memory(client):
     client.post("/v1/text", json={"text": "всё, спасибо"})  # bye
     client.post("/v1/text", json={"text": "сколько ему было лет"})
     assert client.llm.histories[-1] == []
+
+
+def test_dialog_end_from_board_clears_memory(client):
+    client.post("/v1/text", json={"text": "кто такой Альберт Эйнштейн"})
+    assert client.post("/v1/dialog/end", json={}).json() == {"ok": True}  # «Отбой» узнала плата
+    client.post("/v1/text", json={"text": "сколько ему было лет"})
+    assert client.llm.histories[-1] == []

@@ -21,7 +21,7 @@ namespace {
 using Backend::Kind;
 using Backend::Result;
 
-enum class Type : uint8_t { Listen, Text, Intent, Say, Health };
+enum class Type : uint8_t { Listen, Text, Intent, Say, Health, EndDialog };
 
 struct Request {
   Type type;
@@ -693,6 +693,18 @@ void request(const Request &q) {
     health(ss);
     return;
   }
+  if (q.type == Type::EndDialog) {
+    // Без ответа колонке: сервер только стирает память разговора
+    Result r{};
+    String resp;
+    const bool ok = post(ss, "/v1/dialog/end", "application/json", reinterpret_cast<const uint8_t *>("{}"), 2, resp, r);
+    Console::printf("[SRV] конец разговора → память сервера %s\n", ok ? "стёрта" : r.error);
+    if (ss.target >= 0) {
+      if (ok) ss.done();
+      else ss.drop(ss.target);
+    }
+    return;
+  }
   Result r{};
   r.gen = q.gen;
   r.kind = (q.type == Type::Listen || q.type == Type::Text) ? Kind::Phrase : Kind::Reply;
@@ -802,7 +814,7 @@ void serverTask(void *) {
       s_session->expire();
       continue;
     }
-    if (stale(q.gen)) continue;
+    if (q.type != Type::EndDialog && stale(q.gen)) continue;
     s_active = true;
     process(q);
     s_active = false;
@@ -813,8 +825,9 @@ bool submit(Type type, const char *body) {
   if (!Backend::ready()) return false;
   static Request q;  // вызывается только из loop()
   q.type = type;
-  // Новый запрос отменяет предыдущий; проверка связи (`server`) — нет
-  q.gen = type == Type::Health ? s_gen.load() : ++s_gen;
+  // Новый запрос отменяет предыдущий; проверка связи (`server`) и конец
+  // разговора — нет
+  q.gen = type == Type::Health || type == Type::EndDialog ? s_gen.load() : ++s_gen;
   strlcpy(q.body, body ? body : "", sizeof(q.body));
   return xQueueSend(s_requests, &q, 0) == pdTRUE;
 }
@@ -907,6 +920,7 @@ bool Backend::listen() { return submit(Type::Listen, nullptr); }
 bool Backend::askText(const char *text) { return submit(Type::Text, jsonText("text", text).c_str()); }
 bool Backend::intent(const char *json) { return submit(Type::Intent, json); }
 bool Backend::say(const char *text) { return submit(Type::Say, jsonText("text", text).c_str()); }
+bool Backend::endDialog() { return submit(Type::EndDialog, nullptr); }
 
 void Backend::cancel() { s_gen++; }
 bool Backend::busy() { return s_active.load() || uxQueueMessagesWaiting(s_requests) > 0; }

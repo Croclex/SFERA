@@ -83,6 +83,9 @@ void runCommand(const Command *cmd, const DetectionEvent &ev) {
   // «Стоп», «Хватит», «Отбой» — прервать звук и закончить разговор
   if (!strcmp(cmd->label, "stop")) {
     Console::printf("[ASR] конец разговора → жду wake word\n");
+    // Фраза до сервера не дошла — сказать ему, чтобы забыл разговор
+    // (иначе LLM помнила бы его до SFERA_DIALOG_TTL)
+    Backend::endDialog();
     AudioOut::playTimeout();
     enterWaitWake();
     return;

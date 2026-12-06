@@ -62,6 +62,9 @@ bool listen();                         // записать фразу до ко�
 bool askText(const char *text);        // /v1/text (отладка без голоса)
 bool intent(const char *json);         // /v1/intent
 bool say(const char *text);            // /v1/say
+// Разговор закончен на плате («Отбой» узнала модель команд): сервер стирает
+// память разговора для LLM. Ответа нет, текущий запрос не отменяется
+bool endDialog();                      // /v1/dialog/end
 
 // Текущий запрос больше не нужен (запись прерывается, ответ выбрасывается)
 void cancel();

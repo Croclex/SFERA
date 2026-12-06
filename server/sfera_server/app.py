@@ -288,6 +288,15 @@ def say(request: Request, body: dict = Body(...)):
     return _respond(Parsed("answer", {"answer": text}), "", {}, _inline(request), _audio_format(request))
 
 
+@app.post("/v1/dialog/end")
+def dialog_end() -> dict:
+    """«Отбой», который узнала сама плата: фраза до сервера не дошла, а память
+    разговора для LLM нужно стереть так же, как при «отбое» через сервер."""
+    DIALOG.clear()
+    print("[SFERA] конец разговора на колонке → память разговора стёрта", flush=True)
+    return {"ok": True}
+
+
 @app.get("/v1/audio/{aid}.pcm")
 def audio(aid: str) -> Response:
     with _audio_lock:
