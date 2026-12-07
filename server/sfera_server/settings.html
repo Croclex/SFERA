@@ -133,7 +133,7 @@ async function load() {
   const j = await (await api('/v1/settings')).json();
   $('city').value = j.values.city;
   $('tz').value = j.values.tz;
-  $('tzlist').innerHTML = j.options.tz.map(t => `<option value="${t}">`).join('');
+  $('tzlist').replaceChildren(...j.options.tz.map(t => { const o = document.createElement('option'); o.value = t; return o; }));
   fill($('voice'), j.options.tts_speaker, j.values.tts_speaker);
   fill($('llm'), j.options.llm_model, j.values.llm_model);
   fill($('stt'), j.options.stt_model, j.values.stt_model);
@@ -154,7 +154,7 @@ $('listen').onclick = async () => {
     if (audio) audio.pause();
     audio = new Audio(URL.createObjectURL(await r.blob()));
     await audio.play();
-  } catch (e) { if (e.message !== '401') $('msg').innerHTML = `<span class=bad>${e.message}</span>`; }
+  } catch (e) { if (e.message !== '401') { $('msg').className = 'bad'; $('msg').textContent = e.message; } }
   $('listen').disabled = false;
 };
 
