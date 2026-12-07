@@ -122,7 +122,7 @@
 #define SETUP_AP_SSID "SFERA-setup"
 #define SETUP_AP_PASS "12345678"
 // Включиться самой, если нет Wi-Fi дольше этого, мс
-#define SETUP_AUTO_AFTER_MS 120000
+#define SETUP_AUTO_AFTER_MS 30000
 // Выключиться, если Wi-Fi работает и страницу не открывали столько мс
 #define SETUP_IDLE_MS 60000
 #define SETUP_MANUAL_IDLE_MS 600000  // включили командой `setup`
