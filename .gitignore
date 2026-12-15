@@ -18,3 +18,7 @@ data/
 
 # Генерируется при сборке (scripts/version.py)
 include/version.h
+
+#
+Image.png
+Image2.jpeg
