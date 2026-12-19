@@ -118,6 +118,52 @@ def test_update_command_reaches_board_once(bot):
     assert bot._client.sent[-1][1] == "СФЕРА на связи! Обновилась: 0.0.10 → 0.0.11."
 
 
+
+# --- /aec ---------------------------------------------------------------------
+
+OK_AEC = {"on": True, "delay_ms": 62, "quality": 0.71, "erle_db": 13.1, "state": "ok", "error": ""}
+
+
+def test_aec_status(bot):
+    assert bot.handle(ADMIN, "/aec") == "Колонка не на связи."
+    bot.board_poll({"version": "0.0.14", "aec": OK_AEC})
+    text = bot.handle(ADMIN, "/aec")
+    assert "включено" in text and "62 мс" in text and "71%" in text and "13.1 дБ" in text
+
+
+def test_aec_calibration_result_sent_to_chat(bot):
+    bot.board_poll({"version": "0.0.14", "aec": OK_AEC})
+    assert "тишина" in bot.handle(ADMIN, "/aec замер")
+    # колонка забирает команду; в этом же отчёте — ещё старое состояние
+    assert bot.board_poll({"version": "0.0.14", "aec": OK_AEC})["cmd"] == "aec_cal"
+    bot.board_poll({"version": "0.0.14", "aec": {**OK_AEC, "state": "measuring"}})
+    assert bot._client.sent == []
+    bot.board_poll({"version": "0.0.14", "aec": {**OK_AEC, "delay_ms": 70, "quality": 0.77}})
+    assert bot._client.sent[-1][1].startswith("Замер готов.") and "70 мс" in bot._client.sent[-1][1]
+    bot.board_poll({"version": "0.0.14", "aec": OK_AEC})
+    assert len(bot._client.sent) == 1  # результат — один раз
+
+
+def test_aec_failed_calibration(bot):
+    bot.board_poll({"version": "0.0.14", "aec": OK_AEC})
+    bot.handle(ADMIN, "/aec замер")
+    bot.board_poll({"version": "0.0.14", "aec": OK_AEC})
+    bot.board_poll({"version": "0.0.14", "aec": {**OK_AEC, "state": "failed", "error": "микрофон не слышит динамик"}})
+    assert bot._client.sent[-1][1] == "Замер не удался: микрофон не слышит динамик. Подавление эха — как было."
+
+
+def test_aec_off_and_delay(bot):
+    bot.board_poll({"version": "0.0.14", "aec": OK_AEC})
+    bot.handle(ADMIN, "/aec выкл")
+    assert bot.board_poll({"version": "0.0.14", "aec": OK_AEC})["cmd"] == "aec_off"
+    bot.board_poll({"version": "0.0.14", "aec": {**OK_AEC, "on": False}})
+    assert "выключено" in bot._client.sent[-1][1]
+    assert "целое число" in bot.handle(ADMIN, "/aec задержка abc")
+    assert "от 0 до 300" in bot.handle(ADMIN, "/aec задержка 999")
+    bot.handle(ADMIN, "/aec задержка 40")
+    assert bot.board_poll({"version": "0.0.14"}) == {"cmd": "aec_delay", "value": 40, "next": 2}
+    assert "Не понял" in bot.handle(ADMIN, "/aec громче")
+
 def test_update_while_offline_waits(bot):
     assert "не на связи" in bot.handle(ADMIN, "/update")
     assert bot.board_poll({"version": "0.0.10"}) == {"cmd": "update"}

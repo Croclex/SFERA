@@ -30,6 +30,7 @@ COMMANDS = [
     ("update", "Обновить прошивку колонки с GitHub"),
     ("settings", "Текущие настройки"),
     ("set", "Изменить настройку: /set город Тбилиси"),
+    ("aec", "Подавление эха: /aec замер, /aec вкл, /aec выкл"),
     ("help", "Что умеет бот"),
 ]
 
@@ -47,6 +48,10 @@ TITLES = {"city": "Город", "tz": "Часовой пояс", "tts_speaker": 
 SET_NAMES = {"city": "город", "tz": "пояс", "tts_speaker": "голос", "stt_model": "распознавание",
              "llm_model": "llm", "cloud_model": "облако"}
 OFF_WORDS = ("нет", "выкл", "off", "none", "-")
+# /aec <действие>
+AEC_ACTIONS = {"замер": "cal", "замерить": "cal", "cal": "cal", "калибровка": "cal",
+               "вкл": "on", "включить": "on", "on": "on", "выкл": "off", "выключить": "off", "off": "off",
+               "задержка": "delay", "delay": "delay"}
 
 
 @dataclass
@@ -63,6 +68,10 @@ class BoardState:
     aec: dict = field(default_factory=dict)
     aec_cmd: dict = field(default_factory=dict)
     watch_until: float = 0.0
+    # Команда AEC из бота: "" или действие; delivered — колонка её забрала,
+    # следующий отчёт колонки — результат, его бот пришлёт в чат
+    aec_watch: str = ""
+    aec_delivered: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def online(self) -> bool:
@@ -84,6 +93,27 @@ def _aec_state(raw: dict) -> dict:
             "delay_ms": num(raw.get("delay_ms"), -1, 10000), "quality": num(raw.get("quality"), 0, 1),
             "erle_db": num(raw.get("erle_db"), -100, 100), "state": state,
             "error": str(raw.get("error") or "")[:120]}
+
+
+def _aec_text(a: dict, action: str = "") -> str:
+    """Состояние подавления эха для чата."""
+    if not a.get("available", True):
+        return "Подавление эха на колонке не запустилось (нет памяти)."
+    if action == "cal" and a.get("state") == "failed":
+        return f"Замер не удался: {a.get('error') or 'причина неизвестна'}. Подавление эха — как было."
+    d = a.get("delay_ms")
+    lines = [("Замер готов. " if action == "cal" else "") +
+             ("Подавление эха включено." if a.get("on") else "Подавление эха выключено.")]
+    lines.append(f"Задержка: {d} мс" if isinstance(d, (int, float)) and d >= 0 else "Задержка не замерена")
+    if a.get("quality"):
+        lines.append(f"Уверенность замера: {round(a['quality'] * 100)}%")
+    if a.get("erle_db"):
+        lines.append(f"Эхо тише на {a['erle_db']} дБ")
+    if a.get("state") == "failed" and a.get("error") and action != "cal":
+        lines.append(f"Последний замер не удался: {a['error']}")
+    if a.get("state") == "measuring":
+        lines.append("Сейчас идёт замер.")
+    return "\n".join(lines)
 
 
 def _ago(seconds: float) -> str:
@@ -211,6 +241,8 @@ class Bot:
             return self._settings()
         if cmd == "set":
             return self._set(arg)
+        if cmd == "aec":
+            return self._aec(arg)
         return "Не знаю такой команды.\n\n" + self._help()
 
     def _help(self) -> str:
@@ -234,6 +266,39 @@ class Bot:
             return ("Передаю колонке: проверить обновление на GitHub. Она заберёт команду в течение "
                     f"{BOARD_POLL_S} с и напишет, что нашла.")
         return "Колонка сейчас не на связи. Команда дождётся её: обновлюсь, как только она появится."
+
+    def _aec(self, arg: str) -> str:
+        word, _, value = arg.partition(" ")
+        if not word:
+            b = self.board
+            with b.lock:
+                aec, online = dict(b.aec), b.online()
+            if not online:
+                return "Колонка не на связи."
+            if not aec:
+                return "Колонка ещё не прислала состояние подавления эха (нужна прошивка 0.0.14 или новее)."
+            return _aec_text(aec) + ("\n\n/aec замер — замерить задержку (5 с шума, нужна тишина)\n"
+                                     "/aec вкл, /aec выкл, /aec задержка 40")
+        action = AEC_ACTIONS.get(word.lower())
+        if not action:
+            return "Не понял. /aec — состояние; /aec замер, /aec вкл, /aec выкл, /aec задержка 40"
+        delay = None
+        if action == "delay":
+            try:
+                delay = int(value.strip().removesuffix("мс").strip())
+            except ValueError:
+                return f"Задержка — целое число миллисекунд от 0 до {AEC_MAX_DELAY_MS}: /aec задержка 40"
+        try:
+            self.aec_command(action, delay, from_bot=True)
+        except LookupError:
+            return "Колонка не на связи — команду передать некому."
+        except ValueError as e:
+            return f"Не получилось: {e}."
+        wait = f"Колонка заберёт команду в течение {BOARD_POLL_S} с"
+        if action == "cal":
+            return (f"{wait} и начнёт замер: 5 с шума из динамика — в комнате нужна тишина. "
+                    "Результат пришлю.")
+        return f"{wait}, результат пришлю."
 
     def _settings(self) -> str:
         values, _ = self.settings_get()
@@ -284,10 +349,18 @@ class Bot:
             b.version, b.env, b.ip = version, str(body.get("env") or "")[:16], str(body.get("ip") or "")[:40]
             cmd, b.pending = b.pending, ""
             aec_cmd = {}
-            if not cmd:
-                aec_cmd, b.aec_cmd = b.aec_cmd, {}
+            aec_result = ""
             if isinstance(body.get("aec"), dict):
                 b.aec = _aec_state(body["aec"])
+                # Отчёт после того, как колонка забрала команду бота: замер — когда
+                # кончился, остальное — сразу
+                if b.aec_watch and b.aec_delivered and (b.aec_watch != "cal" or b.aec["state"] in ("ok", "failed")):
+                    aec_result = _aec_text(b.aec, b.aec_watch)
+                    b.aec_watch, b.aec_delivered = "", False
+            if not cmd:
+                aec_cmd, b.aec_cmd = b.aec_cmd, {}
+                if aec_cmd and b.aec_watch:
+                    b.aec_delivered = True
             fast = time.time() < b.watch_until
             update_from = b.update_from
             if body.get("online"):
@@ -297,6 +370,8 @@ class Bot:
                 self.notify(f"СФЕРА на связи! Обновилась: {update_from} → {version}.")
             else:
                 self.notify(f"СФЕРА на связи!\nПрошивка {version or '?'}, IP {b.ip or '?'}.")
+        if aec_result:
+            self.notify(aec_result)
         report = str(body.get("report") or "").strip()
         if report:
             self.notify(report[:500])
@@ -313,8 +388,9 @@ class Bot:
             b.watch_until = time.time() + AEC_WATCH_S
             return {"online": bool(b.online()), "aec": dict(b.aec), "pending": bool(b.aec_cmd)}
 
-    def aec_command(self, action: str, delay_ms: int | None = None) -> None:
-        """POST /v1/aec: команда колонке — заберёт при следующем опросе."""
+    def aec_command(self, action: str, delay_ms: int | None = None, from_bot: bool = False) -> None:
+        """POST /v1/aec и /aec в боте: команда колонке — заберёт при следующем
+        опросе. from_bot — прислать результат в чат."""
         cmd = {"cal": "aec_cal", "on": "aec_on", "off": "aec_off", "delay": "aec_delay"}.get(action)
         if not cmd:
             raise ValueError("неизвестное действие")
@@ -330,3 +406,4 @@ class Bot:
             if cmd in ("aec_cal", "aec_delay"):
                 b.aec["state"] = "measuring" if cmd == "aec_cal" else b.aec.get("state", "idle")
             b.watch_until = time.time() + AEC_WATCH_S
+            b.aec_watch, b.aec_delivered = (action, False) if from_bot else ("", False)
