@@ -91,13 +91,6 @@ void runCommand(const Command *cmd, const DetectionEvent &ev) {
     enterWaitWake();
     return;
   }
-  // Команда, сказанная поверх радио («Громче»): разговор на этом кончается,
-  // радио продолжит играть, когда доиграет ответ
-  if (Radio::paused()) {
-    Console::printf("[ASR] команда выполнена → продолжаю радио\n");
-    enterWaitWake();
-    return;
-  }
   enterListening(millis(), flashMs + busyMs);
   // Следующая фраза, если команда сама не ждёт ответа сервера (погода, остаток
   // таймера): новый запрос отменил бы её, а запись начнётся после ответа
@@ -219,8 +212,6 @@ void handle(const DetectionEvent &ev, uint32_t now) {
     if (isWake) {
       Console::printf("[ASR] wake word '%s' %.2f%s → слушаю команду %d с\n", ev.label, ev.confidence, src,
                       LISTEN_WINDOW_MS / 1000);
-      // Радио — на паузу: фразу надо расслышать. Продолжится, когда разговор кончится
-      if (Radio::playing()) Radio::pause();
       AudioOut::playWake();
       enterListening(now);
       startPhrase();
@@ -441,13 +432,6 @@ void handleResult(Backend::Result &r, uint32_t now) {
     return;
   }
 
-  // Вопрос поверх радио («Какая погода?»): ответ — и радио дальше
-  if (Radio::paused()) {
-    Console::printf("[ASR] ответ → продолжаю радио\n");
-    enterWaitWake();
-    return;
-  }
-
   // Продолжение разговора: после ответа колонка снова слушает (светодиод
   // показывает ожидание), следующая фраза тоже уходит на сервер. Запись
   // начнётся, когда ответ доиграет. Если сервер ещё занят (плата отправила
@@ -493,6 +477,11 @@ void Assistant::update(uint32_t now) {
 
   Backend::Result r;
   while (Backend::poll(r)) handleResult(r, now);
+
+  // Радио не встаёт на паузу: пока колонка слушает (после wake word, после
+  // ответа — продолжение разговора) или звенит, оно играет тише и глуше, а
+  // через LISTEN_WINDOW_MS молчания возвращается к обычному звуку
+  AudioOut::duck(s_state == State::Listening || Alarms::ringing());
 
   // Радио на паузе, а разговор кончился и колонка молчит — продолжить
   if (s_state == State::WaitWake && Radio::paused() && !s_collect && !Alarms::ringing() && !Ota::installing() &&
