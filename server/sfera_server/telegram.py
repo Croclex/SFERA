@@ -58,10 +58,32 @@ class BoardState:
     ip: str = ""
     pending: str = ""          # команда, которую колонка заберёт при следующем опросе
     update_from: str = ""      # версия, с которой просили обновиться (для «обновилась до …»)
+    # Подавление эха (страница настроек): что колонка сообщила, команда для неё
+    # и до какого времени опрашивать чаще (страница открыта)
+    aec: dict = field(default_factory=dict)
+    aec_cmd: dict = field(default_factory=dict)
+    watch_until: float = 0.0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def online(self) -> bool:
         return self.last_seen and time.time() - self.last_seen < BOARD_OFFLINE_S
+
+
+AEC_POLL_S = 2          # как часто колонка опрашивает сервер, пока открыта страница
+AEC_WATCH_S = 20        # сколько после последнего запроса страницы
+AEC_MAX_DELAY_MS = 300  # как AEC_MAX_DELAY_MS в include/config.h
+_AEC_STATES = {"idle", "measuring", "ok", "failed"}
+
+
+def _aec_state(raw: dict) -> dict:
+    """Только известные поля нужного типа — это уходит на страницу."""
+    def num(v, lo, hi):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi else None
+    state = raw.get("state") if raw.get("state") in _AEC_STATES else "idle"
+    return {"available": bool(raw.get("available", True)), "on": bool(raw.get("on")),
+            "delay_ms": num(raw.get("delay_ms"), -1, 10000), "quality": num(raw.get("quality"), 0, 1),
+            "erle_db": num(raw.get("erle_db"), -100, 100), "state": state,
+            "error": str(raw.get("error") or "")[:120]}
 
 
 def _ago(seconds: float) -> str:
@@ -261,6 +283,12 @@ class Bot:
             b.last_seen = time.time()
             b.version, b.env, b.ip = version, str(body.get("env") or "")[:16], str(body.get("ip") or "")[:40]
             cmd, b.pending = b.pending, ""
+            aec_cmd = {}
+            if not cmd:
+                aec_cmd, b.aec_cmd = b.aec_cmd, {}
+            if isinstance(body.get("aec"), dict):
+                b.aec = _aec_state(body["aec"])
+            fast = time.time() < b.watch_until
             update_from = b.update_from
             if body.get("online"):
                 b.update_from = ""
@@ -272,4 +300,33 @@ class Bot:
         report = str(body.get("report") or "").strip()
         if report:
             self.notify(report[:500])
-        return {"cmd": cmd} if cmd else {}
+        ans: dict = {"cmd": cmd} if cmd else dict(aec_cmd)
+        if fast:
+            ans["next"] = AEC_POLL_S
+        return ans
+
+    def aec_view(self) -> dict:
+        """GET /v1/aec: состояние подавления эха; колонка опрашивает сервер
+        чаще, пока страница его спрашивает."""
+        b = self.board
+        with b.lock:
+            b.watch_until = time.time() + AEC_WATCH_S
+            return {"online": bool(b.online()), "aec": dict(b.aec), "pending": bool(b.aec_cmd)}
+
+    def aec_command(self, action: str, delay_ms: int | None = None) -> None:
+        """POST /v1/aec: команда колонке — заберёт при следующем опросе."""
+        cmd = {"cal": "aec_cal", "on": "aec_on", "off": "aec_off", "delay": "aec_delay"}.get(action)
+        if not cmd:
+            raise ValueError("неизвестное действие")
+        b = self.board
+        with b.lock:
+            if not b.online():
+                raise LookupError("колонка не на связи")
+            b.aec_cmd = {"cmd": cmd}
+            if cmd == "aec_delay":
+                if delay_ms is None or not 0 <= delay_ms <= AEC_MAX_DELAY_MS:
+                    raise ValueError(f"задержка — от 0 до {AEC_MAX_DELAY_MS} мс")
+                b.aec_cmd["value"] = int(delay_ms)
+            if cmd in ("aec_cal", "aec_delay"):
+                b.aec["state"] = "measuring" if cmd == "aec_cal" else b.aec.get("state", "idle")
+            b.watch_until = time.time() + AEC_WATCH_S

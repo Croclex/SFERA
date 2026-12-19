@@ -1,5 +1,6 @@
 #include "assistant.h"
 
+#include "aec.h"
 #include "alarms.h"
 #include "audio_out.h"
 #include "commands.h"
@@ -485,6 +486,7 @@ void Assistant::update(uint32_t now) {
 
   // Радио на паузе, а разговор кончился и колонка молчит — продолжить
   if (s_state == State::WaitWake && Radio::paused() && !s_collect && !Alarms::ringing() && !Ota::installing() &&
+      !Aec::calibrating() &&
       !AudioOut::isBusy() && !Backend::busy()) {
     Radio::resume();
   }

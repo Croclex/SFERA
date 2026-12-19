@@ -4,6 +4,7 @@
 
 #include <atomic>
 
+#include "aec.h"
 #include "config.h"
 #include "driver/i2s_std.h"
 #include "hal/gpio_ll.h"
@@ -114,6 +115,7 @@ void writeStereo(int16_t *buf, size_t frames) {
   mixBg(buf, frames);
   size_t written = 0;
   i2s_channel_write(s_tx, buf, frames * 2 * sizeof(int16_t), &written, portMAX_DELAY);
+  Aec::pushRef(buf, frames);  // опорный сигнал для подавления эха
 }
 
 void writeTone(const Item &t) {
@@ -230,16 +232,14 @@ void speakerTask(void *) {
   Item it;
   static int16_t silence[CHUNK * 2];
   for (;;) {
-    // Играет радио — очередь только проверяем, а между звуками пишем само
-    // радио (запись в I2S задаёт темп). Без радио ждём звук, заглядывая раз в
-    // 50 мс, не включили ли радио
+    // Между звуками пишем радио или тишину без перерыва (запись в I2S задаёт
+    // темп): DMA всегда полон, и звук выходит через постоянное время после
+    // записи — на этом держится опорный сигнал подавления эха (aec.cpp)
     adoptBg();
-    if (xQueueReceive(s_queue, &it, s_bg ? 0 : pdMS_TO_TICKS(50)) != pdTRUE) {
-      if (s_bg) {
-        s_fgActive = false;
-        memset(silence, 0, sizeof(silence));
-        writeStereo(silence, CHUNK);
-      }
+    if (xQueueReceive(s_queue, &it, 0) != pdTRUE) {
+      s_fgActive = false;
+      memset(silence, 0, sizeof(silence));
+      writeStereo(silence, CHUNK);
       continue;
     }
     s_abort = false;

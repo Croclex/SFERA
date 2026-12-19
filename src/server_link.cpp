@@ -8,6 +8,7 @@
 #include <atomic>
 #include <memory>
 
+#include "aec.h"
 #include "audio_in.h"
 #include "audio_out.h"
 #include "ca_certs.h"
@@ -819,6 +820,8 @@ std::atomic<bool> s_cmdUpdate{false};   // бот попросил обнови�
 bool s_announced = false;
 bool s_boardFailed = false;
 uint32_t s_nextBoard = 0;
+uint32_t s_boardEvery = BOARD_POLL_MS;  // сервер просит чаще, пока открыта страница настроек
+String s_aecSent;                       // состояние AEC, о котором сервер уже знает
 char s_report[400] = "";                // под s_addrMutex
 
 void boardPoll() {
@@ -840,6 +843,8 @@ void boardPoll() {
   doc["ip"] = WiFi.localIP().toString();
   if (!s_announced) doc["online"] = true;
   if (report[0]) doc["report"] = report;
+  const String aec = Aec::statusJson();
+  doc["aec"] = serialized(aec);
   String body;
   serializeJson(doc, body);
 
@@ -865,19 +870,38 @@ void boardPoll() {
     if (!strcmp(s_report, report)) s_report[0] = 0;  // новый отчёт за это время — оставить
     xSemaphoreGive(s_addrMutex);
   }
+  s_aecSent = aec;
   JsonDocument ans;
-  if (!deserializeJson(ans, resp) && ans["cmd"] == "update") {
+  if (deserializeJson(ans, resp)) return;
+  // Сервер просит опрашивать чаще (открыта страница настроек), не реже 30 с
+  const int next = ans["next"] | 0;
+  s_boardEvery = next > 0 ? constrain(next * 1000, 1000, BOARD_POLL_MS) : BOARD_POLL_MS;
+  const char *cmd = ans["cmd"] | "";
+  if (!strcmp(cmd, "update")) {
     Console::printf("[SRV] команда из Telegram: обновить прошивку\n");
     s_cmdUpdate = true;
+  } else if (!strcmp(cmd, "aec_cal")) {
+    Console::printf("[SRV] команда со страницы настроек: замерить задержку AEC\n");
+    Aec::calibrate();
+    s_boardNow = true;  // сразу сообщить «идёт замер»
+  } else if (!strcmp(cmd, "aec_on") || !strcmp(cmd, "aec_off")) {
+    Aec::setEnabled(!strcmp(cmd, "aec_on"));
+    s_boardNow = true;
+  } else if (!strcmp(cmd, "aec_delay")) {
+    Aec::setDelayMs(ans["value"] | 0);
+    Aec::setEnabled(true);
+    s_boardNow = true;
   }
 }
 
 void maybeBoardPoll() {
   if (!Backend::ready()) return;
   const uint32_t now = millis();
+  // Состояние AEC изменилось (замер закончился) — сообщить сразу
+  if (s_announced && Aec::statusJson() != s_aecSent) s_boardNow = true;
   if (!s_boardNow && s_nextBoard && (int32_t)(now - s_nextBoard) < 0) return;
   s_boardNow = false;
-  s_nextBoard = now + BOARD_POLL_MS;
+  s_nextBoard = now + s_boardEvery;
   boardPoll();
 }
 

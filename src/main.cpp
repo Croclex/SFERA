@@ -11,6 +11,7 @@
 #include "alarms.h"
 #include "assistant.h"
 #include "audio_in.h"
+#include "aec.h"
 #include "audio_out.h"
 #include "commands.h"
 #include "config.h"
@@ -153,6 +154,7 @@ static void printHelp() {
       "  alarm del ЧЧ:ММ | clear | stop — удалить / удалить все / выключить звонок\n"
       "  timer <сек>   — таймер, timer off — отменить\n"
       "  setup         — точка доступа для настройки с телефона, setup off — выключить\n"
+      "  aec           — подавление эха: aec cal — замерить задержку, aec on|off, aec delay <мс>\n"
       "  ota           — обновление прошивки: ota check — проверить GitHub, ota update — обновить\n"
       "  radio         — радио: состояние; radio stop — выключить; radio <путь> — поток с сервера\n");
 }
@@ -347,6 +349,12 @@ static void handleLine(char *line) {
   else if (!strcmp(line, "ask") && arg && *arg) handleAsk(arg);
   else if (!strcmp(line, "alarm")) handleAlarm(arg);
   else if (!strcmp(line, "timer")) handleTimer(arg);
+  else if (!strcmp(line, "aec") && arg && !strcmp(arg, "cal")) {
+    if (!Aec::calibrate()) Console::printf("[AEC] замер уже идёт или AEC не запущен\n");
+  } else if (!strcmp(line, "aec") && arg && !strcmp(arg, "on")) Aec::setEnabled(true);
+  else if (!strcmp(line, "aec") && arg && !strcmp(arg, "off")) Aec::setEnabled(false);
+  else if (!strcmp(line, "aec") && arg && !strncmp(arg, "delay ", 6)) Aec::setDelayMs(atoi(arg + 6));
+  else if (!strcmp(line, "aec")) Aec::printStatus();
   else if (!strcmp(line, "ota") && arg && !strcmp(arg, "check")) Ota::check(Ota::Source::Serial, false);
   else if (!strcmp(line, "ota") && arg && !strcmp(arg, "update")) Ota::check(Ota::Source::Serial, true);
   else if (!strcmp(line, "ota")) Ota::printStatus();
@@ -409,6 +417,7 @@ void setup() {
 
   s_events = xQueueCreate(8, sizeof(DetectionEvent));
 
+  Aec::begin();  // до звука и микрофона: они сразу пишут в AEC
   const bool spkOk = AudioOut::begin();
   AudioOut::setVolume(Settings::volume());
   const bool micOk = AudioIn::begin();

@@ -325,6 +325,29 @@ def board(body: dict = Body(...)) -> dict:
     return BOT.board_poll(body)
 
 
+@app.get("/v1/aec")
+def aec_state() -> dict:
+    """Подавление эха на колонке — для страницы настроек (она спрашивает
+    раз в 2 с; пока спрашивает, колонка опрашивает сервер чаще)."""
+    return BOT.aec_view()
+
+
+@app.post("/v1/aec")
+def aec_command(body: dict = Body(...)) -> dict:
+    """{"action": "cal"|"on"|"off"|"delay", "delay_ms"?} — колонка заберёт
+    команду при следующем опросе /v1/board."""
+    delay = body.get("delay_ms")
+    if delay is not None and (isinstance(delay, bool) or not isinstance(delay, (int, float))):
+        raise HTTPException(400, "задержка — число миллисекунд")
+    try:
+        BOT.aec_command(str(body.get("action") or ""), None if delay is None else int(delay))
+    except LookupError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
 @app.get("/v1/audio/{aid}.pcm")
 def audio(aid: str) -> Response:
     with _audio_lock:

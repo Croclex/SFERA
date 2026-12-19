@@ -181,3 +181,53 @@ def test_board_endpoint(client):
     assert server.BOT._client.sent[-1][1].startswith("Сфера на связи!")
     server.BOT.handle(4242, "/update")
     assert client.post("/v1/board", json={"version": "0.0.11"}).json() == {"cmd": "update"}
+
+
+# --- Подавление эха: страница настроек ↔ колонка ---------------------------------
+
+def test_aec_command_needs_board_online(client):
+    r = client.post("/v1/aec", json={"action": "cal"})
+    assert r.status_code == 409
+
+
+def test_aec_calibration_roundtrip(client):
+    board = {"version": "0.0.14", "aec": {"on": False, "delay_ms": -1, "state": "idle", "error": ""}}
+    assert client.post("/v1/board", json=board).json() == {}
+    # страница открыта — колонка опрашивает чаще
+    view = client.get("/v1/aec").json()
+    assert view["online"] and view["aec"]["delay_ms"] == -1 and not view["pending"]
+    assert client.post("/v1/board", json=board).json() == {"next": 2}
+    # кнопка «Замерить задержку»: команда уходит один раз
+    assert client.post("/v1/aec", json={"action": "cal"}).json() == {"ok": True}
+    assert client.get("/v1/aec").json()["pending"]
+    assert client.post("/v1/board", json=board).json() == {"cmd": "aec_cal", "next": 2}
+    assert client.post("/v1/board", json=board).json() == {"next": 2}
+    done = {**board, "aec": {"on": True, "delay_ms": 42, "quality": 0.8, "erle_db": 15.2, "state": "ok"}}
+    client.post("/v1/board", json=done)
+    a = client.get("/v1/aec").json()["aec"]
+    assert a["on"] and a["delay_ms"] == 42 and a["state"] == "ok"
+
+
+def test_aec_manual_delay_validated(client):
+    client.post("/v1/board", json={"version": "0.0.14"})
+    assert client.post("/v1/aec", json={"action": "delay", "delay_ms": 999}).status_code == 400
+    assert client.post("/v1/aec", json={"action": "delay", "delay_ms": "40"}).status_code == 400
+    assert client.post("/v1/aec", json={"action": "boom"}).status_code == 400
+    assert client.post("/v1/aec", json={"action": "delay", "delay_ms": 40}).status_code == 200
+    assert client.post("/v1/board", json={"version": "0.0.14"}).json()["cmd"] == "aec_delay"
+
+
+def test_update_command_wins_over_aec(client):
+    server.BOT.token, server.BOT.admin = TOKEN, 4242
+    client.post("/v1/board", json={"version": "0.0.14"})
+    client.post("/v1/aec", json={"action": "off"})
+    server.BOT.handle(4242, "/update")
+    assert client.post("/v1/board", json={"version": "0.0.14"}).json()["cmd"] == "update"
+    assert client.post("/v1/board", json={"version": "0.0.14"}).json()["cmd"] == "aec_off"
+
+
+def test_aec_state_from_board_is_sanitized(client):
+    client.post("/v1/board", json={"version": "0.0.14", "aec": {"state": "<img>", "delay_ms": "x", "error": "e" * 500,
+                                                                  "extra": 1}})
+    a = client.get("/v1/aec").json()["aec"]
+    assert a["state"] == "idle" and a["delay_ms"] is None and len(a["error"]) == 120 and "extra" not in a

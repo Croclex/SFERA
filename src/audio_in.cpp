@@ -2,6 +2,7 @@
 
 #include <atomic>
 
+#include "aec.h"
 #include "config.h"
 #include "driver/i2s_std.h"
 #include "log.h"
@@ -10,12 +11,16 @@ static constexpr size_t RING_SAMPLES = AUDIO_SAMPLE_RATE * AUDIO_RING_SECONDS;
 static constexpr size_t DMA_FRAMES = 256;
 
 static i2s_chan_handle_t s_rx = nullptr;
-static int16_t *s_ring = nullptr;
+static int16_t *s_ring = nullptr;      // после AEC — его читают детектор и запись фразы
+static int16_t *s_raw = nullptr;       // как с микрофона — для замера задержки AEC
 static std::atomic<uint32_t> s_written{0};
+static std::atomic<uint32_t> s_rawWritten{0};
 static std::atomic<int16_t> s_peak{0};
 
 static void micTask(void *) {
   static int32_t raw[DMA_FRAMES];
+  static int16_t mono[DMA_FRAMES];
+  static int16_t out[DMA_FRAMES + 1024];  // + кадр AEC
   // Простой фильтр высоких частот: убирает постоянную составляющую INMP441
   float prevIn = 0.0f, prevOut = 0.0f;
 
@@ -25,7 +30,7 @@ static void micTask(void *) {
       continue;
     }
     const size_t n = bytes / sizeof(int32_t);
-    uint32_t w = s_written.load(std::memory_order_relaxed);
+    const uint32_t rw = s_rawWritten.load(std::memory_order_relaxed);
     int16_t blockPeak = 0;
 
     for (size_t i = 0; i < n; i++) {
@@ -38,19 +43,26 @@ static void micTask(void *) {
       if (s > 32767) s = 32767;
       if (s < -32768) s = -32768;
 
-      s_ring[(w + i) % RING_SAMPLES] = (int16_t)s;
+      mono[i] = (int16_t)s;
+      s_raw[(rw + i) % RING_SAMPLES] = (int16_t)s;
       const int16_t a = (int16_t)(s < 0 ? (s == -32768 ? 32767 : -s) : s);
       if (a > blockPeak) blockPeak = a;
     }
-
     s_peak.store(blockPeak, std::memory_order_relaxed);
-    s_written.store(w + n, std::memory_order_release);
+    s_rawWritten.store(rw + n, std::memory_order_release);
+
+    // Подавление эха: звук для детектора и записи фразы — без голоса колонки
+    const size_t m = Aec::process(mono, n, rw, out);
+    const uint32_t w = s_written.load(std::memory_order_relaxed);
+    for (size_t i = 0; i < m; i++) s_ring[(w + i) % RING_SAMPLES] = out[i];
+    s_written.store(w + m, std::memory_order_release);
   }
 }
 
 bool AudioIn::begin() {
   s_ring = static_cast<int16_t *>(ps_calloc(RING_SAMPLES, sizeof(int16_t)));
-  if (!s_ring) {
+  s_raw = static_cast<int16_t *>(ps_calloc(RING_SAMPLES, sizeof(int16_t)));
+  if (!s_ring || !s_raw) {
     Console::printf("[MIC] нет памяти под кольцевой буфер\n");
     return false;
   }
@@ -84,13 +96,22 @@ bool AudioIn::begin() {
     return false;
   }
 
-  xTaskCreatePinnedToCore(micTask, "mic", 4096, nullptr, 10, nullptr, 0);
+  xTaskCreatePinnedToCore(micTask, "mic", 8192, nullptr, 10, nullptr, 0);  // AEC — заметный стек
   Console::printf("[MIC] INMP441: SCK=%d WS=%d SD=%d, %d Hz\n", MIC_SCK_PIN, MIC_WS_PIN, MIC_SD_PIN,
               AUDIO_SAMPLE_RATE);
   return true;
 }
 
 uint32_t AudioIn::position() { return s_written.load(std::memory_order_acquire); }
+
+uint32_t AudioIn::rawPosition() { return s_rawWritten.load(std::memory_order_acquire); }
+
+bool AudioIn::readRaw(uint32_t pos, int16_t *dst, size_t n) {
+  const uint32_t w = s_rawWritten.load(std::memory_order_acquire);
+  if ((int32_t)(pos + n - w) > 0 || w - pos > RING_SAMPLES - DMA_FRAMES) return false;
+  for (size_t i = 0; i < n; i++) dst[i] = s_raw[(pos + i) % RING_SAMPLES];
+  return true;
+}
 
 int16_t AudioIn::peak() { return s_peak.load(std::memory_order_relaxed); }
 

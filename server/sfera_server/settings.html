@@ -99,6 +99,16 @@ button:disabled{opacity:.55}
     <p class="hint">Бот отвечает и подчиняется только ему. Свой ID пришлёт сам бот: пока администратор не задан, напишите боту любое сообщение.</p>
   </div>
   <div class="card wide">
+    <label>Подавление эха <small>(колонка не слышит саму себя)</small></label>
+    <p class="hint">Колонка вычитает из микрофона то, что играет динамик: слышит wake word и команды поверх радио и своих ответов. Для этого нужна задержка, с которой звук динамика доходит до микрофона, — её меряют один раз и заново после сборки корпуса или переноса динамиков.</p>
+    <p id="aecstate">Колонка: —</p>
+    <div class="row"><button type="button" id="aeccal" disabled>Замерить задержку</button><button type="button" class="sec" id="aecon" disabled>Включить</button></div>
+    <p class="hint">Замер — 5 секунд: колонка играет шум, в комнате нужна тишина. Громкость колонки — обычная.</p>
+    <label for="aecdelay">Задержка вручную <small>(мс)</small></label>
+    <div class="row"><input id="aecdelay" type="number" min="0" max="300" step="1" placeholder="Например: 40"><button type="button" class="sec" id="aecset" disabled>Задать</button></div>
+    <p id="aecmsg" class="hint"></p>
+  </div>
+  <div class="card wide">
     <label>Радио</label>
     <p class="hint">«Включи радио Маяк», «следующая станция», «выключи радио». Без названия играет последняя станция; «следующая» — по порядку списка. Изменения списка сохраняются сразу.</p>
     <ul class="list" id="stations"></ul>
@@ -254,7 +264,59 @@ $('rres').onclick = e => {
   e.target.closest('li').remove();
 };
 
-const loadAll = () => load().then(loadRadio);
+// --- Подавление эха ---
+let aecOn = false, aecTimer = null;
+
+function showAec(j) {
+  const a = j.aec || {}, st = $('aecstate');
+  let text, cls = '';
+  if (!j.online) { text = 'Колонка не на связи (не опрашивала сервер больше 80 с).'; cls = 'bad'; }
+  else if (a.available === false) { text = 'На колонке подавление эха не запустилось (нет памяти).'; cls = 'bad'; }
+  else if (!('state' in a)) text = 'Колонка на связи, ждём её отчёт (до 30 с; нужна прошивка с подавлением эха).';
+  else if (a.state === 'measuring' || j.pending) text = 'Идёт замер… тишина в комнате, пожалуйста.';
+  else {
+    const d = a.delay_ms >= 0 ? `задержка ${a.delay_ms} мс` : 'задержка не замерена';
+    const q = a.quality ? `, уверенность замера ${Math.round(a.quality * 100)}%` : '';
+    const e = a.erle_db ? `, эхо тише на ${a.erle_db} дБ` : '';
+    text = (a.on ? 'Включено: ' : 'Выключено: ') + d + q + e + '.';
+    cls = a.on ? 'ok' : '';
+    if (a.state === 'failed' && a.error) { text += ' Последний замер не удался: ' + a.error + '.'; cls = 'bad'; }
+  }
+  st.textContent = text; st.className = cls;
+  aecOn = !!a.on;
+  const busy = !j.online || a.state === 'measuring' || j.pending || a.available === false;
+  $('aeccal').disabled = busy;
+  $('aecset').disabled = busy;
+  $('aecon').disabled = busy || !(a.delay_ms >= 0);
+  $('aecon').textContent = aecOn ? 'Выключить' : 'Включить';
+}
+
+async function pollAec() {
+  clearTimeout(aecTimer);
+  try { showAec(await (await api('/v1/aec')).json()); } catch (e) { if (e.message === '401') return; }
+  if (!document.hidden) aecTimer = setTimeout(pollAec, 2000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('form').hidden) pollAec(); });
+
+async function aecCommand(body, note) {
+  $('aecmsg').className = 'hint'; $('aecmsg').textContent = note;
+  try {
+    await api('/v1/aec', {method: 'POST', body: JSON.stringify(body)});
+    pollAec();
+  } catch (e) { if (e.message !== '401') { $('aecmsg').className = 'bad'; $('aecmsg').textContent = e.message; } }
+}
+
+$('aeccal').onclick = () => aecCommand({action: 'cal'}, 'Колонка начнёт замер в ближайшие секунды.');
+$('aecon').onclick = () => aecCommand({action: aecOn ? 'off' : 'on'}, '');
+$('aecset').onclick = () => {
+  const ms = Number($('aecdelay').value);
+  if ($('aecdelay').value === '' || !Number.isInteger(ms) || ms < 0 || ms > 300) {
+    $('aecmsg').className = 'bad'; $('aecmsg').textContent = 'Задержка — целое число от 0 до 300 мс.'; return;
+  }
+  aecCommand({action: 'delay', delay_ms: ms}, `Задержка ${ms} мс уйдёт на колонку.`);
+};
+
+const loadAll = () => load().then(() => { pollAec(); return loadRadio(); });
 $('enter').onclick = () => { key = $('key').value.trim(); localStorage.setItem('sferaKey', key); loadAll().catch(() => {}); };
 if (key) loadAll().catch(() => {}); else showLogin();
 </script>
