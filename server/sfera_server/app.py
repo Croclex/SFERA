@@ -14,6 +14,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.requests import ClientDisconnect
 
 from . import __version__, mulaw, noise, radio, replies, rules, runtime, telegram
 from .config import CONFIG
@@ -254,15 +255,32 @@ def pick_station(parsed: Parsed) -> None:
                          "stream": "/v1/radio/stream?id=" + urllib.parse.quote(st["id"])})
 
 
+async def _read_utterance(request: Request, is_mulaw: bool) -> bytes | None:
+    """Тело фразы. Колонка шлёт его по кускам (chunked), пока человек говорит
+    (docs/PROTOCOL.md) — читаем по мере прихода, лишнее отсекаем сразу.
+    None — колонка оборвала запрос: команду выполнила сама или ложное начало."""
+    limit = MAX_UTTERANCE_S * RATE * (1 if is_mulaw else 2)
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > limit:
+                raise HTTPException(413, f"не длиннее {MAX_UTTERANCE_S} с")
+    except ClientDisconnect:
+        return None
+    return bytes(body)
+
+
 @app.post("/v1/utterance")
 async def utterance(request: Request):
-    pcm = await request.body()
-    if request.headers.get("content-type", "").split(";")[0].strip() == MULAW_TYPE:
+    is_mulaw = request.headers.get("content-type", "").split(";")[0].strip() == MULAW_TYPE
+    pcm = await _read_utterance(request, is_mulaw)
+    if pcm is None:
+        return Response(status_code=499)  # отвечать некому
+    if is_mulaw:
         pcm = mulaw.decode(pcm)
     if len(pcm) < RATE // 5 or len(pcm) % 2:
         raise HTTPException(400, "нужен PCM 16 кГц 16 бит моно")
-    if len(pcm) > MAX_UTTERANCE_S * RATE * 2:
-        raise HTTPException(413, f"не длиннее {MAX_UTTERANCE_S} с")
     from starlette.concurrency import run_in_threadpool
     inline, fmt = _inline(request), _audio_format(request)
 
