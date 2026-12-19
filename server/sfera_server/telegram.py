@@ -11,7 +11,7 @@
 
 Колонка сама к боту не подключается: раз в BOARD_POLL_S она спрашивает
 сервер (POST /v1/board), нет ли для неё команды, и сообщает о себе. Первое
-такое сообщение после включения — «Сфера на связи!».
+такое сообщение после включения — «СФЕРА на связи!».
 """
 
 import threading
@@ -294,9 +294,9 @@ class Bot:
                 b.update_from = ""
         if body.get("online"):
             if update_from and update_from != version:
-                self.notify(f"Сфера на связи! Обновилась: {update_from} → {version}.")
+                self.notify(f"СФЕРА на связи! Обновилась: {update_from} → {version}.")
             else:
-                self.notify(f"Сфера на связи!\nПрошивка {version or '?'}, IP {b.ip or '?'}.")
+                self.notify(f"СФЕРА на связи!\nПрошивка {version or '?'}, IP {b.ip or '?'}.")
         report = str(body.get("report") or "").strip()
         if report:
             self.notify(report[:500])

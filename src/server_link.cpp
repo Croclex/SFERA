@@ -814,7 +814,7 @@ void process(const Request &q) {
 // --- Опрос сервера для бота Telegram (POST /v1/board) ---
 // Раз в BOARD_POLL_MS, когда связь свободна: колонка сообщает версию и IP и
 // забирает команду из бота. Первый удачный опрос после включения несёт
-// "online": сервер пишет в Telegram «Сфера на связи!».
+// "online": сервер пишет в Telegram «СФЕРА на связи!».
 std::atomic<bool> s_boardNow{false};    // опросить сразу (есть отчёт для бота)
 std::atomic<bool> s_cmdUpdate{false};   // бот попросил обновить прошивку
 bool s_announced = false;

@@ -335,7 +335,7 @@ def test_settings_api(monkeypatch, tmp_path):
     monkeypatch.setitem(app_mod._models, "llm", FakeLlm())
     c = TestClient(app_mod.app)
 
-    assert "Сфера — настройки" in c.get("/settings").text
+    assert "СФЕРА — настройки" in c.get("/settings").text
     j = c.get("/v1/settings").json()
     assert j["values"]["city"] == CONFIG.city and "qwen3.5:9b" in j["options"]["llm_model"]
 

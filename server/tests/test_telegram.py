@@ -97,7 +97,7 @@ def test_unknown_command(bot):
 
 def test_online_message(bot):
     assert bot.board_poll({"online": True, "version": "0.0.10", "ip": "192.168.100.50"}) == {}
-    assert bot._client.sent[-1] == (ADMIN, "Сфера на связи!\nПрошивка 0.0.10, IP 192.168.100.50.")
+    assert bot._client.sent[-1] == (ADMIN, "СФЕРА на связи!\nПрошивка 0.0.10, IP 192.168.100.50.")
 
 
 def test_regular_poll_is_silent(bot):
@@ -115,7 +115,7 @@ def test_update_command_reaches_board_once(bot):
     assert bot._client.sent[-1][1].startswith("Нашла новую версию")
     # после перезагрузки — уже новая версия
     bot.board_poll({"online": True, "version": "0.0.11"})
-    assert bot._client.sent[-1][1] == "Сфера на связи! Обновилась: 0.0.10 → 0.0.11."
+    assert bot._client.sent[-1][1] == "СФЕРА на связи! Обновилась: 0.0.10 → 0.0.11."
 
 
 def test_update_while_offline_waits(bot):
@@ -178,7 +178,7 @@ def test_bad_token_and_admin_rejected_before_other_changes(client):
 def test_board_endpoint(client):
     server.BOT.token, server.BOT.admin = TOKEN, 4242
     assert client.post("/v1/board", json={"online": True, "version": "0.0.11", "ip": "10.0.0.5"}).json() == {}
-    assert server.BOT._client.sent[-1][1].startswith("Сфера на связи!")
+    assert server.BOT._client.sent[-1][1].startswith("СФЕРА на связи!")
     server.BOT.handle(4242, "/update")
     assert client.post("/v1/board", json={"version": "0.0.11"}).json() == {"cmd": "update"}
 
