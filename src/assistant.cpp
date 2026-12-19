@@ -187,6 +187,31 @@ void handle(const DetectionEvent &ev, uint32_t now) {
     return;
   }
 
+  // Колонка говорит, а подавление эха включено: её можно перебить. «Стоп» —
+  // замолчать и закончить разговор, wake word — оборвать ответ и слушать.
+  // Только эти две: живая проверка с AEC — «Стоп» поверх ответа узнан 7 из 8,
+  // но собственный голос изредка похож на другие команды (было «bt_on» 0,82),
+  // а лишний «Стоп» безобиден. Без AEC модель поверх своего голоса не слышит
+  // ничего (0 из 8) — тогда всё как раньше
+  if (!ev.simulated && AudioOut::isBusy() && Aec::enabled() && !Alarms::ringing()) {
+    if (!strcmp(ev.label, "stop")) {
+      Console::printf("[ASR] «Стоп» %.2f поверх звука колонки → замолкаю\n", ev.confidence);
+      runCommand(Commands::find(ev.label), ev);
+      return;
+    }
+    if (isWake) {
+      Console::printf("[ASR] wake word %.2f поверх звука колонки → обрываю ответ, слушаю команду %d с\n",
+                      ev.confidence, LISTEN_WINDOW_MS / 1000);
+      if (phraseActive()) Backend::cancel();
+      s_phraseGen = 0;
+      AudioOut::stop();
+      AudioOut::playWake();
+      enterListening(now);
+      startPhrase();
+      return;
+    }
+  }
+
   // Не реагируем на собственные сигналы колонки. Кроме wake word во время
   // звонка и радио: они играют почти без пауз, и иначе их не остановить.
   // Команды без wake word во время радио не принимаются — их говорит диктор
