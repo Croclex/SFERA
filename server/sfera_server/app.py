@@ -6,6 +6,7 @@
 import hashlib
 import hmac
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -14,7 +15,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import __version__, mulaw, noise, radio, replies, rules, runtime
+from . import __version__, mulaw, noise, radio, replies, rules, runtime, telegram
 from .config import CONFIG
 from .dialog import Dialog
 from .rules import Parsed
@@ -79,6 +80,7 @@ def _load() -> None:
           f"{CONFIG.tts_speaker}, LLM {CONFIG.llm_model if llm else 'выключена'}"
           f"{'' if not llm or llm.available() else ' (недоступна: ' + CONFIG.llm_url + ')'}"
           f"{', облако ' + CONFIG.cloud_model if _models['cloud'] and CONFIG.cloud_model else ''}", flush=True)
+    BOT.configure(CONFIG.tg_token, CONFIG.tg_admin)
     if llm:
         # Модель — в память сразу, в фоне: сервер отвечает на команды по
         # правилам, не дожидаясь её загрузки
@@ -316,6 +318,13 @@ def dialog_end() -> dict:
     return {"ok": True}
 
 
+@app.post("/v1/board")
+def board(body: dict = Body(...)) -> dict:
+    """Колонка раз в 30 с сообщает о себе (версия, IP, «только что включилась»,
+    отчёт об обновлении) и забирает команду из бота Telegram (docs/PROTOCOL.md)."""
+    return BOT.board_poll(body)
+
+
 @app.get("/v1/audio/{aid}.pcm")
 def audio(aid: str) -> Response:
     with _audio_lock:
@@ -381,18 +390,26 @@ def settings_page() -> Response:
         return Response(f.read(), media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
 
 
+def _settings_view() -> tuple[dict, dict]:
+    llm, cloud = _models.get("llm"), _models.get("cloud")
+    options = {"tts_speaker": runtime.SPEAKERS, "stt_model": runtime.STT_MODELS,
+               "llm_model": llm.models() if llm else [], "cloud_model": cloud.models() if cloud else [],
+               "tz": runtime.TZ_SUGGESTIONS}
+    return runtime.current(), options
+
+
 @app.get("/v1/settings")
 def get_settings() -> dict:
-    llm, cloud = _models.get("llm"), _models.get("cloud")
+    values, options = _settings_view()
     return {
         "version": __version__,
-        "values": runtime.current(),
-        "options": {"tts_speaker": runtime.SPEAKERS, "stt_model": runtime.STT_MODELS,
-                    "llm_model": llm.models() if llm else [], "cloud_model": cloud.models() if cloud else [],
-                    "tz": runtime.TZ_SUGGESTIONS},
+        "values": values,
+        "options": options,
         # Без ключа в .env список облачных моделей пуст: страница подскажет
-        "cloud_key": bool(cloud),
+        "cloud_key": bool(_models.get("cloud")),
         "stt_loading": _stt_loading.is_set(),
+        # Токен бота наружу не отдаётся: только задан он или нет
+        "telegram": {"token_set": bool(CONFIG.tg_token), "admin": CONFIG.tg_admin},
     }
 
 
@@ -409,31 +426,35 @@ def _reload_stt(name: str) -> None:
         _stt_loading.clear()
 
 
-@app.post("/v1/settings")
-def set_settings(body: dict = Body(...)) -> dict:
-    """Частичное обновление: city, tz, tts_speaker, llm_model, cloud_model, stt_model."""
-    new = {k: str(body[k]).strip() for k in runtime.EDITABLE if k in body and body[k] is not None}
+SETTING_NAMES = {"city": "город", "tz": "часовой пояс", "tts_speaker": "голос", "llm_model": "модель LLM",
+                 "cloud_model": "облачная модель", "stt_model": "распознавание речи"}
+
+
+def apply_settings(new: dict) -> list[str]:
+    """Проверить и применить настройки (страница и бот Telegram). Возвращает
+    названия изменённых; ValueError — что не так."""
+    new = {k: str(v).strip() for k, v in new.items() if k in runtime.EDITABLE and v is not None}
     llm, cloud = _models.get("llm"), _models.get("cloud")
     if "city" in new and not new["city"]:
-        raise HTTPException(400, "пустой город")
+        raise ValueError("пустой город")
     if "tz" in new and not runtime.valid_tz(new["tz"]):
-        raise HTTPException(400, f"неизвестный часовой пояс «{new['tz']}» (пример: Europe/Moscow)")
+        raise ValueError(f"неизвестный часовой пояс «{new['tz']}» (пример: Europe/Moscow)")
     if "tts_speaker" in new and new["tts_speaker"] not in runtime.SPEAKERS:
-        raise HTTPException(400, f"нет голоса «{new['tts_speaker']}»")
+        raise ValueError(f"нет голоса «{new['tts_speaker']}»")
     if "stt_model" in new and new["stt_model"] not in runtime.STT_MODELS:
-        raise HTTPException(400, f"нет модели распознавания «{new['stt_model']}»")
+        raise ValueError(f"нет модели распознавания «{new['stt_model']}»")
     if "llm_model" in new and new["llm_model"] != CONFIG.llm_model and (not llm or new["llm_model"] not in llm.models()):
-        raise HTTPException(400, f"модель «{new['llm_model']}» не скачана в Ollama (ollama pull …)")
+        raise ValueError(f"модель «{new['llm_model']}» не скачана в Ollama (ollama pull …)")
     if new.get("cloud_model") and new["cloud_model"] != CONFIG.cloud_model:
         if not cloud:
-            raise HTTPException(400, "нет ключа Gemini: задайте SFERA_GEMINI_KEY в server/.env")
+            raise ValueError("нет ключа Gemini: задайте SFERA_GEMINI_KEY в server/.env")
         if new["cloud_model"] not in cloud.models():
-            raise HTTPException(400, f"нет облачной модели «{new['cloud_model']}»")
+            raise ValueError(f"нет облачной модели «{new['cloud_model']}»")
         # Google показывает в списке и модели, недоступные по этому ключу:
         # без проверки сервер молча отвечал бы локальной моделью
         err = cloud.check(new["cloud_model"])
         if err:
-            raise HTTPException(400, f"модель «{new['cloud_model']}» не отвечает — {err}")
+            raise ValueError(f"модель «{new['cloud_model']}» не отвечает — {err}")
 
     changed = [k for k, v in new.items() if v != getattr(CONFIG, k)]
     for k in changed:
@@ -448,9 +469,56 @@ def set_settings(body: dict = Body(...)) -> dict:
     if changed:
         runtime.save()
         print(f"[SFERA] настройки изменены: {', '.join(f'{k}={getattr(CONFIG, k)}' for k in changed)}", flush=True)
-    names = {"city": "город", "tz": "часовой пояс", "tts_speaker": "голос", "llm_model": "модель LLM",
-             "cloud_model": "облачная модель", "stt_model": "распознавание речи"}
-    return {"changed": [names[k] for k in changed], "values": runtime.current()}
+    return [SETTING_NAMES[k] for k in changed]
+
+
+def _telegram_values(body: dict) -> tuple[str, int]:
+    """Токен бота и ID администратора из запроса страницы (проверка без
+    применения). Только со страницы, с ключом сервера: из бота их не поменять."""
+    token, admin = CONFIG.tg_token, CONFIG.tg_admin
+    if body.get("tg_token_clear"):
+        token = ""
+    elif str(body.get("tg_token") or "").strip():
+        token = str(body["tg_token"]).strip()
+        if not re.fullmatch(r"\d{5,}:[\w-]{30,}", token):
+            raise ValueError("токен бота не похож на выданный @BotFather (вид: 123456789:AA…)")
+    if body.get("tg_admin") is not None:
+        raw = str(body["tg_admin"]).strip()
+        if raw and not raw.isdigit():
+            raise ValueError("ID администратора — число (его пришлёт бот на любое сообщение)")
+        admin = int(raw or 0)
+    return token, admin
+
+
+def _apply_telegram(token: str, admin: int) -> list[str]:
+    changed = []
+    if token != CONFIG.tg_token:
+        changed.append("токен бота" if token else "бот выключен")
+    if admin != CONFIG.tg_admin:
+        changed.append("администратор")
+    if changed:
+        CONFIG.tg_token, CONFIG.tg_admin = token, admin
+        runtime.save()
+        BOT.configure(token, admin)
+        print(f"[SFERA] Telegram: {', '.join(changed)}", flush=True)
+    return changed
+
+
+@app.post("/v1/settings")
+def set_settings(body: dict = Body(...)) -> dict:
+    """Частичное обновление: city, tz, tts_speaker, llm_model, cloud_model, stt_model,
+    tg_token (tg_token_clear), tg_admin."""
+    try:
+        token, admin = _telegram_values(body)
+        changed = apply_settings(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    changed += _apply_telegram(token, admin)
+    return {"changed": changed, "values": runtime.current(),
+            "telegram": {"token_set": bool(CONFIG.tg_token), "admin": CONFIG.tg_admin}}
+
+
+BOT = telegram.Bot(_settings_view, apply_settings)
 
 
 @app.post("/v1/settings/preview")

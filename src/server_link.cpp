@@ -15,6 +15,7 @@
 #include "log.h"
 #include "mulaw.h"
 #include "settings.h"
+#include "version.h"
 
 namespace {
 
@@ -809,11 +810,84 @@ void process(const Request &q) {
   finishWarm(*s_session);
 }
 
+// --- Опрос сервера для бота Telegram (POST /v1/board) ---
+// Раз в BOARD_POLL_MS, когда связь свободна: колонка сообщает версию и IP и
+// забирает команду из бота. Первый удачный опрос после включения несёт
+// "online": сервер пишет в Telegram «Сфера на связи!».
+std::atomic<bool> s_boardNow{false};    // опросить сразу (есть отчёт для бота)
+std::atomic<bool> s_cmdUpdate{false};   // бот попросил обновить прошивку
+bool s_announced = false;
+bool s_boardFailed = false;
+uint32_t s_nextBoard = 0;
+char s_report[400] = "";                // под s_addrMutex
+
+void boardPoll() {
+  Session &ss = *s_session;
+  ss.ep = snapshot();
+  ss.target = -1;
+  ss.audioLeft = 0;
+  ss.sentBytes = 0;
+  ss.mulawUp = ss.mulawDown = false;
+
+  char report[sizeof(s_report)];
+  xSemaphoreTake(s_addrMutex, portMAX_DELAY);
+  strlcpy(report, s_report, sizeof(report));
+  xSemaphoreGive(s_addrMutex);
+
+  JsonDocument doc;
+  doc["version"] = SFERA_VERSION_NUM;
+  doc["env"] = SFERA_ENV;
+  doc["ip"] = WiFi.localIP().toString();
+  if (!s_announced) doc["online"] = true;
+  if (report[0]) doc["report"] = report;
+  String body;
+  serializeJson(doc, body);
+
+  Result r{};
+  String resp;
+  const bool ok = post(ss, "/v1/board", "application/json", reinterpret_cast<const uint8_t *>(body.c_str()),
+                       body.length(), resp, r);
+  if (ss.target >= 0) {
+    if (ok) ss.done();
+    else ss.drop(ss.target);
+  }
+  if (!ok) {
+    // Старый сервер без /v1/board или нет связи — писать один раз, не каждые 30 с
+    if (!s_boardFailed) Console::printf("[SRV] опрос для Telegram не прошёл: %s\n", r.error);
+    s_boardFailed = true;
+    return;
+  }
+  s_boardFailed = false;
+  if (!s_announced) Console::printf("[SRV] сервер знает, что колонка на связи\n");
+  s_announced = true;
+  if (report[0]) {
+    xSemaphoreTake(s_addrMutex, portMAX_DELAY);
+    if (!strcmp(s_report, report)) s_report[0] = 0;  // новый отчёт за это время — оставить
+    xSemaphoreGive(s_addrMutex);
+  }
+  JsonDocument ans;
+  if (!deserializeJson(ans, resp) && ans["cmd"] == "update") {
+    Console::printf("[SRV] команда из Telegram: обновить прошивку\n");
+    s_cmdUpdate = true;
+  }
+}
+
+void maybeBoardPoll() {
+  if (!Backend::ready()) return;
+  const uint32_t now = millis();
+  if (!s_boardNow && s_nextBoard && (int32_t)(now - s_nextBoard) < 0) return;
+  s_boardNow = false;
+  s_nextBoard = now + BOARD_POLL_MS;
+  boardPoll();
+}
+
 void serverTask(void *) {
   static Request q;  // большая структура — не на стеке задачи
   for (;;) {
-    if (xQueueReceive(s_requests, &q, pdMS_TO_TICKS(2000)) != pdTRUE) {
+    // Ждём запрос не дольше 2 с; свободное время — для опроса /v1/board
+    if (xQueueReceive(s_requests, &q, pdMS_TO_TICKS(s_boardNow ? 200 : 2000)) != pdTRUE) {
       s_session->expire();
+      maybeBoardPoll();
       continue;
     }
     if (q.type != Type::EndDialog && stale(q.gen)) continue;
@@ -961,6 +1035,15 @@ void Backend::freeAudio(Result &r) {
 }
 
 bool Backend::poll(Result &out) { return s_results && xQueueReceive(s_results, &out, 0) == pdTRUE; }
+
+void Backend::report(const char *text) {
+  xSemaphoreTake(s_addrMutex, portMAX_DELAY);
+  strlcpy(s_report, text, sizeof(s_report));
+  xSemaphoreGive(s_addrMutex);
+  s_boardNow = true;
+}
+
+bool Backend::takeUpdateCommand() { return s_cmdUpdate.exchange(false); }
 
 void Backend::printStatus() {
   if (WiFi.status() != WL_CONNECTED) {

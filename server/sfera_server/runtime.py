@@ -39,6 +39,10 @@ def load() -> None:
         # cloud_model может быть пустой строкой: облако выключено со страницы
         if isinstance(data.get(k), str) and (data[k].strip() or k == "cloud_model"):
             setattr(CONFIG, k, data[k].strip())
+    if isinstance(data.get("tg_token"), str) and data["tg_token"].strip():
+        CONFIG.tg_token = data["tg_token"].strip()
+    if isinstance(data.get("tg_admin"), int) and data["tg_admin"]:
+        CONFIG.tg_admin = data["tg_admin"]
     radio.load(data)
     print(f"[SFERA] настройки со страницы /settings: {current()}, станций радио {len(radio.STATIONS)}", flush=True)
 
@@ -47,7 +51,7 @@ def save() -> None:
     os.makedirs(CONFIG.models_dir, exist_ok=True)
     tmp = path() + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({**current(), **radio.export()}, f, ensure_ascii=False, indent=1)
+        json.dump({**current(), "tg_token": CONFIG.tg_token, "tg_admin": CONFIG.tg_admin, **radio.export()}, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path())
 
 

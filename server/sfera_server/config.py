@@ -47,6 +47,10 @@ class Config:
     cloud_hedge: float = float(_env("SFERA_CLOUD_HEDGE", "3"))
     # Синтез ответов (Silero)
     tts_speaker: str = _env("SFERA_TTS_SPEAKER", "xenia")
+    # Бот Telegram (telegram.py): токен от @BotFather и ID администратора.
+    # Обычно задаются на странице /settings (settings.json), .env — запасной вариант
+    tg_token: str = _env("SFERA_TG_TOKEN", "")
+    tg_admin: int = int(_env("SFERA_TG_ADMIN", "0") or 0)
     audio_ttl_s: int = int(_env("SFERA_AUDIO_TTL", "3600"))
 
     def now(self) -> datetime:

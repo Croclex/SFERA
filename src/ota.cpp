@@ -367,6 +367,7 @@ bool readyToInstall(uint32_t now) {
     case Source::Serial:
       return true;
     case Source::Voice:
+    case Source::Telegram:
       // Сначала договорить «нашла новую версию»
       return now - s_foundAt > 1500 && ((!Backend::busy() && !AudioOut::isBusy()) || now - s_foundAt > 30000);
     default:
@@ -374,8 +375,10 @@ bool readyToInstall(uint32_t now) {
   }
 }
 
-void say(const char *text) {
+// Результат — тому, кто просил: голосом или сообщением в Telegram
+void say(const char *text, const char *chat = nullptr) {
   if (s_src == Source::Voice) Backend::say(text);
+  if (s_src == Source::Telegram) Backend::report(chat ? chat : text);
 }
 
 bool startTask(TaskFunction_t fn) {
@@ -387,13 +390,21 @@ void handleOutcome(Outcome o, uint32_t now) {
     case Outcome::CheckFailed:
       snprintf(s_lastResult, sizeof(s_lastResult), "ошибка: %s", s_error);
       Console::printf("[OTA] проверка не удалась: %s\n", s_error);
-      say("Не получилось проверить обновления.");
+      {
+        char m[320];
+        snprintf(m, sizeof(m), "Не получилось проверить обновления: %s", s_error);
+        say("Не получилось проверить обновления.", m);
+      }
       s_phase = Phase::Idle;
       break;
     case Outcome::UpToDate:
       snprintf(s_lastResult, sizeof(s_lastResult), "последняя версия (на GitHub %s)", s_rel.tag);
       Console::printf("[OTA] обновлений нет: у меня %s, на GitHub %s\n", SFERA_VERSION_NUM, s_rel.tag);
-      say("Обновлений нет, у меня последняя версия.");
+      {
+        char m[192];
+        snprintf(m, sizeof(m), "Обновлений нет: у меня %s, на GitHub %s.", SFERA_VERSION_NUM, s_rel.tag);
+        say("Обновлений нет, у меня последняя версия.", m);
+      }
       s_phase = Phase::Idle;
       break;
     case Outcome::Found: {
@@ -407,7 +418,10 @@ void handleOutcome(Outcome o, uint32_t now) {
         Console::printf("[OTA] установить: ota update\n");
         s_phase = Phase::Idle;
       } else {
-        say("Нашла новую версию. Обновляюсь, это займёт около минуты.");
+        char m[256];
+        snprintf(m, sizeof(m), "Нашла новую версию %s (у меня %s). Обновляюсь, это займёт около минуты.", s_rel.tag,
+                 SFERA_VERSION_NUM);
+        say("Нашла новую версию. Обновляюсь, это займёт около минуты.", m);
         if (s_src == Source::Auto) Console::printf("[OTA] поставлю, когда колонка будет свободна\n");
         s_foundAt = now;
         s_phase = Phase::Found;
@@ -417,7 +431,11 @@ void handleOutcome(Outcome o, uint32_t now) {
     case Outcome::InstallFailed:
       snprintf(s_lastResult, sizeof(s_lastResult), "не установилось: %s", s_error);
       Console::printf("[OTA] обновление не удалось: %s\n", s_error);
-      say("Не получилось обновиться.");
+      {
+        char m[320];
+        snprintf(m, sizeof(m), "Не получилось обновиться: %s", s_error);
+        say("Не получилось обновиться.", m);
+      }
       s_phase = Phase::Idle;
       break;
     case Outcome::Installed:

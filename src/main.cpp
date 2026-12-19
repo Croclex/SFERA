@@ -442,6 +442,9 @@ void loop() {
   Alarms::update(now);
   Portal::update(now);
   Ota::update(now);
+  // /update в боте Telegram: проверить GitHub, результат уйдёт в чат
+  if (Backend::takeUpdateCommand() && !Ota::check(Ota::Source::Telegram))
+    Backend::report("Сейчас не получится проверить обновления: уже идёт проверка или обновление, или нет Wi-Fi.");
   Assistant::update(now);  // светодиод обновляет своя задача (led.cpp)
   delay(5);
 }
