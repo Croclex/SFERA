@@ -153,10 +153,12 @@ const ei_impulse_t impulse_1160393_1 = {
     .project_name = "LexDandi-project-1",
     .impulse_id = 1,
     .impulse_name = "Impulse #1",
-    .deploy_version = 16,
+    .deploy_version = 17,
 
     .nn_input_frame_size = 1287,
+    // note a sample is 1 value from EVERY channel
     .raw_sample_count = 32000,
+    // aka total number of input axes/channels
     .raw_samples_per_frame = 1,
     .dsp_input_frame_size = 32000 * 1,
     .input_width = 0,

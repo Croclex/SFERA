@@ -105,7 +105,7 @@ def speech_levels(classes: list[str]) -> tuple[float, float]:
 
 
 def make_speech(x: np.ndarray, rnd: random.Random, target: int, level: tuple[float, float],
-                noise: Noise) -> np.ndarray | None:
+                noise: Noise, crop: bool = False) -> np.ndarray | None:
     x = speed(x, rnd.uniform(0.9, 1.1))
     if rnd.random() < 0.7:
         x = eq(x, rnd)
@@ -117,7 +117,12 @@ def make_speech(x: np.ndarray, rnd: random.Random, target: int, level: tuple[flo
     x = x[b[0]: b[1]]
     margin = RATE // 20
     if len(x) > target - 2 * margin:
-        return None
+        if not crop:
+            return None
+        # длинная фраза (вопрос к серверу): модель слышит её окнами по 2 с —
+        # учим на случайном куске длиной в окно
+        start = rnd.randint(0, len(x) - (target - 2 * margin))
+        x = x[start: start + target - 2 * margin]
     lvl = loguniform(rnd, *level) * rnd.uniform(0.8, 1.25)
     x = x * (lvl / (active_rms(x) + 1e-9))
     out = noise.background(rnd, lvl)
@@ -143,6 +148,9 @@ def main() -> None:
     ap.add_argument("--level-from", nargs="*", default=["privet_sfera", "migni"],
                     help="реальные классы, по которым мерить громкость речи")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--crop-long", action="store_true",
+                    help="фразы длиннее окна не пропускать, а брать из них случайный кусок длиной в окно "
+                         "(только для unknown: у команды кусок — уже не команда)")
     args = ap.parse_args()
 
     cfg = load_commands()
@@ -181,7 +189,7 @@ def main() -> None:
             f = order.pop()
             rnd = random.Random(f"{args.seed}-{label}-{k}")
             k += 1
-            y = make_speech(raw[f], rnd, target, level, noise)
+            y = make_speech(raw[f], rnd, target, level, noise, crop=args.crop_long and c["type"] == "negative")
             if y is None:
                 failed += 1
                 continue

@@ -156,6 +156,9 @@ def main() -> None:
                     help="потолок клипов на класс (× weight). Если фраз много, каждая получает "
                          "случайную часть голосов и вариантов")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--from-phrase", type=int, default=0,
+                    help="только фразы класса с этого номера (новые, дописанные в конец), "
+                         "бюджет --max-per-class делится между ними")
     args = ap.parse_args()
 
     cfg = load_commands()
@@ -172,8 +175,11 @@ def main() -> None:
     for label, c in classes.items():
         phrases = c["phrases"]
         budget = args.max_per_class * c["weight"]
-        per_phrase = min(len(combos), max(1, budget // len(phrases)))
-        for pi, text in enumerate(phrases):
+        todo = list(enumerate(phrases))[args.from_phrase:]
+        if not todo:
+            continue
+        per_phrase = min(len(combos), max(1, budget // len(todo)))
+        for pi, text in todo:
             rnd = random.Random(f"{args.seed}-{label}-{pi}")
             chosen = combos if per_phrase == len(combos) else rnd.sample(combos, per_phrase)
             for e, tag, v in chosen:

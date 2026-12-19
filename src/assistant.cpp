@@ -28,6 +28,10 @@ uint32_t s_phraseGen = 0;
 // фраза окажется короткой (decidePhrase)
 DetectionEvent s_candidate;
 bool s_hasCandidate = false;
+// За фразу модель узнала разные команды («дата» 0,97, потом «время» 0,94):
+// так бывает на вопросах («Сколько будет девять на девять»), а у настоящей
+// команды метка одна — такую фразу решает сервер
+bool s_mixedCandidates = false;
 // Фраза, по которой решение уже принято: поздние события из той же речи
 // (модель узнаёт команду ~через 1 с после её конца) не нужны
 uint32_t s_decidedGen = 0;
@@ -45,6 +49,7 @@ void enterWaitWake() {
   s_state = State::WaitWake;
   s_phraseGen = 0;
   s_hasCandidate = false;
+  s_mixedCandidates = false;
   Led::setMode(Led::Mode::Idle);
 }
 
@@ -52,6 +57,7 @@ void enterWaitWake() {
 // выполняет команды модели сразу, как только их узнала.
 void startPhrase() {
   s_hasCandidate = false;
+  s_mixedCandidates = false;
   s_wantPhrase = false;
   if (Backend::listen()) {
     s_phraseGen = Backend::generation();
@@ -132,7 +138,9 @@ void decidePhrase() {
   // Команда относится к фразе, если окно модели закончилось после начала речи
   const bool hasCmd = s_hasCandidate && (int32_t)(s_candidate.pos - p.speechFrom) > 0;
   const DetectionEvent cand = s_candidate;
+  const bool mixed = s_mixedCandidates;
   s_hasCandidate = false;
+  s_mixedCandidates = false;
   const Command *cmd = hasCmd ? Commands::find(cand.label) : nullptr;
 
   if (!cmd && Detector::isNoise(p.speechFrom, p.speechTo)) {
@@ -143,6 +151,12 @@ void decidePhrase() {
   }
   if (p.durMs > LOCAL_CMD_MAX_MS) {
     Console::printf("[ASR] фраза %.1f с — длиннее команды → сервер\n", sec);
+    Backend::decide(p.gen, true);
+    return;
+  }
+  if (cmd && mixed) {
+    Console::printf("[ASR] фраза %.1f с — модель слышит разные команды (лучшая '%s' %.2f) → сервер\n", sec,
+                    cand.label, cand.confidence);
     Backend::decide(p.gen, true);
     return;
   }
@@ -278,6 +292,7 @@ void handle(const DetectionEvent &ev, uint32_t now) {
       }
       // Фраза ещё пишется или ждёт решения: команда — кандидат
       if (p.state == Backend::PhraseState::Speaking || p.state == Backend::PhraseState::Recorded) {
+        if (cmd && s_hasCandidate && strcmp(ev.label, s_candidate.label) != 0) s_mixedCandidates = true;
         if (cmd && (!s_hasCandidate || ev.confidence > s_candidate.confidence)) {
           s_candidate = ev;
           s_hasCandidate = true;

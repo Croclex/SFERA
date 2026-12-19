@@ -458,8 +458,12 @@ size_t pump(Session &ss, AudioStream *st) {
 }
 
 void markWorked(int target) {
+  // Срок новой попытки дома — с момента, как ушли на интернет, а не с каждого
+  // удачного запроса через него: иначе при частых запросах (опрос бота, фразы)
+  // колонка так и не возвращалась домой
+  if (target == REMOTE && (s_prefer != REMOTE || (int32_t)(millis() - s_localRetryAt) >= 0))
+    s_localRetryAt = millis() + SERVER_LOCAL_RETRY_MS;
   s_prefer = target;
-  if (target == REMOTE) s_localRetryAt = millis() + SERVER_LOCAL_RETRY_MS;
 }
 
 // Порядок адресов для нового запроса
@@ -477,7 +481,9 @@ bool accept(Session &ss, int t, String &resp, Result &r) {
   ss.target = t;
   markWorked(t);
   ss.mulawDown = ss.http().header("X-Sfera-Audio") == "mulaw";
-  if (ss.slot(t) == 1) ss.mulawOk[t] = ss.mulawDown ? ss.ep.base[t] : String();
+  // Понимает ли сервер µ-law, видно только по ответам с голосом: ответ без
+  // него (опрос бота) не должен сбрасывать знание
+  if (ss.slot(t) == 1 && ss.http().hasHeader("X-Sfera-Audio")) ss.mulawOk[t] = ss.mulawDown ? ss.ep.base[t] : String();
   if (ss.http().hasHeader("X-Sfera-Json-Length")) return readInline(ss, resp, r);
   resp = ss.http().getString();
   return true;
