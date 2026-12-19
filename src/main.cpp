@@ -445,6 +445,13 @@ void loop() {
   // /update в боте Telegram: проверить GitHub, результат уйдёт в чат
   if (Backend::takeUpdateCommand() && !Ota::check(Ota::Source::Telegram))
     Backend::report("Сейчас не получится проверить обновления: уже идёт проверка или обновление, или нет Wi-Fi.");
+  // Мёртвая станция: радио выключилось само — сказать почему
+  static char deadStation[48];
+  if (Radio::takeDead(deadStation, sizeof(deadStation))) {
+    char text[112];
+    snprintf(text, sizeof(text), "Станция %s сейчас не отвечает.", deadStation);
+    if (!Backend::say(text)) AudioOut::playError();
+  }
   Assistant::update(now);  // светодиод обновляет своя задача (led.cpp)
   delay(5);
 }

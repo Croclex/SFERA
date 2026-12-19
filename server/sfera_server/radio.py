@@ -230,11 +230,39 @@ class Leveler:
 _current: dict[str, int] = {}
 
 
-def stream(url: str, client: str = "", retries: int = 3) -> Iterator[bytes]:
-    """Бесконечный поток µ-law 16 кГц моно по 100 мс. Обрыв у станции —
-    до retries переподключений, потом конец (колонка переподключится сама)."""
-    import av  # тяжёлый модуль — только когда радио включают
+class StationDown(Exception):
+    """Станция не открылась ни по свежей, ни по сохранённой ссылке."""
 
+
+def _open(url: str):
+    import av  # тяжёлый модуль — только когда радио включают
+    return av.open(url, timeout=(10, 15), options={"user_agent": USER_AGENT})
+
+
+def open_station(st: dict) -> tuple[object, str]:
+    """Открыть поток станции до ответа колонке: мёртвая станция — StationDown
+    (колонка получит ошибку и скажет об этом), а не пустой поток, к которому
+    она переподключалась бы без конца. Пробует свежую ссылку из каталога,
+    потом сохранённую."""
+    urls = []
+    for u in (resolve(st), st.get("url", "")):
+        if u and u not in urls:
+            urls.append(u)
+    errors = []
+    for u in urls:
+        try:
+            return _open(u), u
+        except Exception as e:
+            errors.append(f"{u}: {e}")
+            print(f"[RADIO] не открылась: {u} — {e}", flush=True)
+    _url_cache.pop(st.get("id", ""), None)  # в следующий раз — снова спросить каталог
+    raise StationDown("; ".join(errors) or "нет ссылки на поток")
+
+
+def stream(url: str, client: str = "", retries: int = 3, container=None) -> Iterator[bytes]:
+    """Бесконечный поток µ-law 16 кГц моно по 100 мс. container — уже
+    открытый open_station. Обрыв у станции — до retries переподключений,
+    потом конец (колонка переподключится сама)."""
     with _lock:
         token = _current.get(client, 0) + 1
         _current[client] = token
@@ -242,10 +270,11 @@ def stream(url: str, client: str = "", retries: int = 3) -> Iterator[bytes]:
     buf = np.zeros(0, dtype=np.int16)
     fails = 0
     while fails <= retries:
-        container = None
         try:
-            container = av.open(url, timeout=(10, 15), options={"user_agent": USER_AGENT})
+            if container is None:
+                container = _open(url)
             audio = container.streams.audio[0]
+            import av
             resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
             print(f"[RADIO] поток открыт: {audio.codec_context.name} {audio.rate} Гц ← {url}", flush=True)
             for frame in container.decode(audio):
@@ -265,6 +294,7 @@ def stream(url: str, client: str = "", retries: int = 3) -> Iterator[bytes]:
         finally:
             if container is not None:
                 container.close()
+                container = None
         fails += 1
         if _current.get(client) != token:
             return

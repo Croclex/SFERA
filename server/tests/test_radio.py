@@ -162,15 +162,17 @@ def test_stream_endpoint(client, monkeypatch):
     monkeypatch.setattr(radio, "resolve", lambda st: "http://station/stream")
     seen = {}
 
-    def fake_stream(url, client_id=""):
-        seen["url"] = url
+    def fake_stream(url, client_id="", container=None):
+        seen["url"], seen["container"] = url, container
         yield mulaw.encode(b"\x10\x00" * 1600)
         yield mulaw.encode(b"\x20\x00" * 1600)
     monkeypatch.setattr(radio, "stream", fake_stream)
+    monkeypatch.setattr(radio, "_open", lambda url: f"opened {url}")
     r = client.get("/v1/radio/stream", params={"id": radio.DEFAULT_STATIONS[0]["id"]})
     assert r.status_code == 200
     assert r.headers["x-sfera-audio"] == "mulaw"
     assert len(r.content) == 3200 and seen["url"] == "http://station/stream"
+    assert seen["container"] == "opened http://station/stream"
 
 
 def test_stations_api(client):
@@ -180,3 +182,24 @@ def test_stations_api(client):
     j = client.post("/v1/radio/stations", json={"stations": new}).json()
     assert [s["name"] for s in j["stations"]] == [new[0]["name"], new[1]["name"], "Своя"]
     assert client.post("/v1/radio/stations", json={"stations": [{"id": ""}]}).status_code == 400
+
+
+def test_dead_station_is_502_not_empty_stream(client, monkeypatch):
+    st = dict(radio.DEFAULT_STATIONS[0], url="http://saved/stream")
+    monkeypatch.setattr(radio, "lookup", lambda sid: st)
+    monkeypatch.setattr(radio, "resolve", lambda s: "http://fresh/stream")
+    tried = []
+
+    def dead(url):
+        tried.append(url)
+        raise OSError("Server returned 404 Not Found")
+    monkeypatch.setattr(radio, "_open", dead)
+    r = client.get("/v1/radio/stream", params={"id": st["id"]})
+    assert r.status_code == 502 and "не отвечает" in r.json()["detail"]
+    assert tried == ["http://fresh/stream", "http://saved/stream"]
+
+
+def test_saved_url_used_when_fresh_is_dead(monkeypatch):
+    monkeypatch.setattr(radio, "resolve", lambda s: "http://fresh/stream")
+    monkeypatch.setattr(radio, "_open", lambda url: (_ for _ in ()).throw(OSError("404")) if "fresh" in url else url)
+    assert radio.open_station({"id": "x", "url": "http://saved/stream"}) == ("http://saved/stream", "http://saved/stream")

@@ -340,12 +340,18 @@ def radio_stream(request: Request, id: str) -> StreamingResponse:
     """Поток станции для колонки: µ-law 16 кГц моно без конца (docs/PROTOCOL.md).
     Колонка просит его по HTTP/1.0 — тело идёт без chunked, до закрытия."""
     st = radio.lookup(id) or {"id": id, "name": id}
-    url = radio.resolve(st)
-    if not url:
+    if not radio.resolve(st) and not st.get("url"):
         raise HTTPException(404, "нет такой станции")
+    # Станция открывается до ответа: не открылась — 502, колонка скажет «станция
+    # не отвечает» и не будет переподключаться к пустому потоку
+    try:
+        container, url = radio.open_station(st)
+    except radio.StationDown as e:
+        print(f"[RADIO] «{st['name']}» не отвечает: {e}", flush=True)
+        raise HTTPException(502, f"станция «{st['name']}» не отвечает")
     print(f"[RADIO] колонка {request.client.host if request.client else '?'} слушает «{st['name']}»", flush=True)
     client = request.client.host if request.client else ""
-    return StreamingResponse(radio.stream(url, client), media_type="audio/basic",
+    return StreamingResponse(radio.stream(url, client, container=container), media_type="audio/basic",
                              headers={"X-Sfera-Audio": "mulaw", "Cache-Control": "no-store"})
 
 

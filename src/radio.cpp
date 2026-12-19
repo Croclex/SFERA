@@ -24,6 +24,9 @@ std::atomic<uint32_t> s_session{0};
 SemaphoreHandle_t s_mutex = nullptr;
 char s_path[128] = "";
 char s_name[48] = "";
+// Станция не ответила: название для «Станция … сейчас не отвечает» (takeDead)
+char s_deadName[48] = "";
+std::atomic<bool> s_dead{false};
 TaskHandle_t s_task = nullptr;
 
 // Для `radio`: что сейчас с потоком
@@ -78,7 +81,10 @@ long readChunkSize(NetworkClient *s) {
 
 // Подключиться к потоку: адреса — как у запросов (сработавший последним —
 // первым). Колонка просит HTTP/1.0: тело идёт без chunked, до закрытия.
-bool connect(const char *path) {
+enum class Conn : uint8_t { Ok, NoServer, Dead };
+
+Conn connect(const char *path) {
+  bool dead = false;
   String base[2], key;
   const int n = Backend::targets(base, key);
   static const char *kHeaders[] = {"Transfer-Encoding"};
@@ -96,14 +102,17 @@ bool connect(const char *path) {
     const int code = s_http.GET();
     if (code == 200) {
       s_target = tls ? 1 : 0;
-      return true;
+      return Conn::Ok;
     }
+    // Сервер ответил, но станция не открылась (502) или её нет (404):
+    // переподключаться бессмысленно
+    if (code == 502 || code == 404) dead = true;
     Console::printf("[RADIO] %s: %s\n", tls ? "через интернет" : "дома",
                     code < 0 ? HTTPClient::errorToString(code).c_str() : (String("HTTP ") + code).c_str());
     s_http.end();
     c.stop();
   }
-  return false;
+  return dead ? Conn::Dead : Conn::NoServer;
 }
 
 void disconnect() {
@@ -167,9 +176,14 @@ void runSession(uint32_t my) {
 
   LiveStream *ls = nullptr;  // свой (писателя) конец потока
   int fails = 0;
-  bool giveUp = false;
+  bool giveUp = false, dead = false;
   while (alive(my)) {
-    if (!connect(path)) {
+    const Conn conn = connect(path);
+    if (conn == Conn::Dead) {
+      giveUp = dead = true;
+      break;
+    }
+    if (conn != Conn::Ok) {
       if (++fails > RADIO_RECONNECTS) {
         giveUp = true;
         break;
@@ -193,7 +207,9 @@ void runSession(uint32_t my) {
       }
       AudioOut::playLive(ls);  // при неудаче поток сразу брошен — это видно ниже
     }
+    const uint32_t rx0 = s_rxBytes.load();
     const bool abandoned = pumpStream(ls, my);
+    const uint32_t got = s_rxBytes.load() - rx0;
     disconnect();
     if (!alive(my)) break;
     if (abandoned) {
@@ -204,7 +220,16 @@ void runSession(uint32_t my) {
       if (alive(my)) s_want.compare_exchange_strong(exp, (uint8_t)Want::Pause);
       break;
     }
-    fails = 1;
+    // Поток оборвался почти сразу (меньше 2 с звука) — это не случайный
+    // обрыв, а станция, которая не играет: считать попыткой, а не начинать заново
+    if (got < (uint32_t)AUDIO_SAMPLE_RATE * 2) {
+      if (++fails > RADIO_RECONNECTS) {
+        giveUp = true;
+        break;
+      }
+    } else {
+      fails = 1;
+    }
     Console::printf("[RADIO] связь оборвалась, переподключаюсь\n");
     sleepAlive(1000, my);
   }
@@ -215,9 +240,19 @@ void runSession(uint32_t my) {
   }
   s_fillMs = 0;
   if (giveUp && alive(my)) {
-    Console::printf("[RADIO] не получилось подключиться к потоку — радио выключено\n");
     s_want = (uint8_t)Want::Off;
-    AudioOut::playError();
+    if (dead) {
+      // Сервер доступен, а станция — нет (мёртвая ссылка в каталоге)
+      Console::printf("[RADIO] станция «%s» не отвечает — радио выключено\n", name);
+      // Сказать голосом — из loop() (Backend не вызывают из других задач)
+      xSemaphoreTake(s_mutex, portMAX_DELAY);
+      strlcpy(s_deadName, name, sizeof(s_deadName));
+      xSemaphoreGive(s_mutex);
+      s_dead = true;
+    } else {
+      Console::printf("[RADIO] не получилось подключиться к потоку — радио выключено\n");
+      AudioOut::playError();
+    }
   }
 }
 
@@ -268,6 +303,14 @@ void Radio::resume() {
   if (want() != Want::Pause) return;
   Console::printf("[RADIO] продолжаю «%s»\n", s_name);
   setWant(Want::Play);
+}
+
+bool Radio::takeDead(char *name, size_t size) {
+  if (!s_dead.exchange(false)) return false;
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  strlcpy(name, s_deadName, size);
+  xSemaphoreGive(s_mutex);
+  return true;
 }
 
 bool Radio::playing() { return want() == Want::Play; }
