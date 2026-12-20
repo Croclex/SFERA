@@ -93,6 +93,7 @@ void fail(Result &r, const char *fmt, const char *arg = "") { snprintf(r.error, 
 // отсчёта начинается фраза, докуда её уже можно слать и что начало было ложным
 void upStart(const int16_t *buf, size_t from);
 void upReady(size_t upto);
+void upEnd(size_t upto);  // фраза закончилась: дослать до upto и метку конца
 void upAbort();
 
 // --- Запись фразы --------------------------------------------------------------
@@ -644,8 +645,10 @@ void health(Session &ss) {
 // Замеры одного запроса для лога: где уходит время ответа
 struct Timing {
   uint32_t upBytes = 0, downBytes = 0;
+  uint32_t decideMs = 0;    // от конца записи до решения «на сервер»
   uint32_t postMs = 0;      // отправка + обработка на сервере + JSON ответа
   uint32_t downloadMs = 0;  // загрузка голоса ответа
+  int sttEarly = 0;  // распознавание, прошедшее до решения платы (в stt не входит)
   int stt = -1, rules = -1, llm = -1, reply = -1, tts = -1;  // timing_ms сервера
   bool reused = false;  // запрос пошёл по уже открытому соединению
   bool mulawUp = false, mulawDown = false;  // фраза / голос ответа в µ-law
@@ -677,6 +680,7 @@ bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   strlcpy(r.station, s["name"] | "", sizeof(r.station));
   JsonObject t = doc["timing_ms"];
   tm.stt = t["stt"] | -1;
+  tm.sttEarly = t["stt_early"] | 0;
   tm.rules = t["rules"] | -1;
   tm.llm = t["llm"] | -1;
   tm.reply = t["reply"] | -1;
@@ -701,15 +705,20 @@ void printTiming(const Timing &tm) {
   for (int v : {tm.stt, tm.rules, tm.llm, tm.reply, tm.tts}) server += v > 0 ? v : 0;
   const int net = max(0, (int)tm.postMs - server);
   auto part = [](int v) { return v < 0 ? String("—") : String(v); };
-  Console::printf("[SRV] ответ через %lu мс после фразы, голос докачан ещё через %lu мс:\n",
-                  (unsigned long)tm.postMs, (unsigned long)tm.downloadMs);
+  // Для фразы — от конца записи: решение платы (модель досматривает фразу) и запрос
+  char decide[64] = "";
+  if (tm.decideMs) snprintf(decide, sizeof(decide), " (из них решение платы %lu мс)", (unsigned long)tm.decideMs);
+  Console::printf("[SRV] ответ через %lu мс после фразы%s, голос докачан ещё через %lu мс:\n",
+                  (unsigned long)(tm.decideMs + tm.postMs), decide, (unsigned long)tm.downloadMs);
+  char sttEarly[48] = "";
+  if (tm.sttEarly > 0) snprintf(sttEarly, sizeof(sttEarly), " + %d заранее", tm.sttEarly);
   char early[64] = "";  // кириллица — 2 байта на букву
   if (tm.streamed) snprintf(early, sizeof(early), ", %lu КБ ушли заранее", (unsigned long)(tm.early + 1023) / 1024);
   Console::printf("[SRV]   запрос %lu мс (%s): отправка %lu КБ%s%s и сеть ~%d мс, сервер %d мс "
-                  "(распознавание %s, правила %s, LLM %s, текст %s, голос %s)\n",
+                  "(распознавание %s%s, правила %s, LLM %s, текст %s, голос %s)\n",
                   (unsigned long)tm.postMs, tm.reused ? "открытое соединение" : "новое соединение",
                   (unsigned long)(tm.upBytes + 1023) / 1024, tm.mulawUp ? " µ-law" : "", early, net, server,
-                  part(tm.stt).c_str(), part(tm.rules).c_str(), part(tm.llm).c_str(), part(tm.reply).c_str(),
+                  part(tm.stt).c_str(), sttEarly, part(tm.rules).c_str(), part(tm.llm).c_str(), part(tm.reply).c_str(),
                   part(tm.tts).c_str());
   if (tm.downBytes) {
     Console::printf("[SRV]   голос ответа %lu КБ%s: %lu мс (%.0f КБ/с)\n", (unsigned long)(tm.downBytes + 1023) / 1024,
@@ -775,6 +784,7 @@ struct Uplink {
   Session *ss = nullptr;  // задан на время записи фразы
   const int16_t *buf = nullptr;
   size_t from = 0;                // первый отсчёт фразы в buf
+  size_t early = 0;               // отсчётов ушло к концу записи (upEnd)
   std::atomic<size_t> ready{0};   // до какого отсчёта buf можно слать
   std::atomic<size_t> sent{0};    // отсчётов отправлено (с from)
   std::atomic<bool> last{false};  // больше ready не вырастет
@@ -787,6 +797,11 @@ struct Uplink {
   bool running = false;
   SemaphoreHandle_t done = nullptr;
 } s_up;
+
+// Метка конца фразы после звука: по ней сервер сразу начинает распознавать, пока
+// плата ещё решает (~0,8 с), нужен ли он ей. Та же строка — END_MARK в
+// server/sfera_server/app.py. Старый сервер примет её за 1 мс шума.
+constexpr char kEndMark[] = "SFERA-PHRASE-END";
 
 constexpr size_t UP_CHUNK = AUDIO_SAMPLE_RATE / 5;    // кусок до 200 мс
 constexpr size_t UP_MIN = AUDIO_SAMPLE_RATE / 10;     // и не меньше 100 мс, пока фраза идёт
@@ -804,6 +819,7 @@ bool openStream(Session &ss, Uplink &u) {
       ss.http().setTimeout(SERVER_TIMEOUT_MS);
       ss.http().addHeader("Content-Type", u.mulaw ? "audio/basic" : "application/octet-stream");
       ss.http().addHeader("X-Sfera-Inline", "1");
+      ss.http().addHeader("X-Sfera-End-Mark", "1");
       if (tls) ss.http().addHeader("X-Sfera-Accept-Audio", "mulaw");
       const int code = ss.hc[t].startChunked();
       if (code == 0) {
@@ -832,7 +848,10 @@ void uplinkTask(void *) {
     const bool fin = u.last.load();
     const size_t at = u.from + u.sent;
     const size_t avail = u.ready.load() > at ? u.ready.load() - at : 0;
-    if (!avail && fin) break;
+    if (!avail && fin) {
+      u.ok = ss.hc[u.target].chunk(reinterpret_cast<const uint8_t *>(kEndMark), sizeof(kEndMark) - 1);
+      break;
+    }
     if (avail < (fin ? 1 : UP_MIN)) {
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
@@ -882,6 +901,7 @@ void upStart(const int16_t *buf, size_t from) {
   if (!s_up.done) s_up.done = xSemaphoreCreateBinary();
   s_up.buf = buf;
   s_up.from = from;
+  s_up.early = 0;
   s_up.ready = from;
   s_up.sent = 0;
   s_up.last = false;
@@ -895,19 +915,25 @@ void upReady(size_t upto) {
   if (s_up.running && upto > s_up.ready.load()) s_up.ready = upto;
 }
 
-// Конец фразы: дослать хвост [.., to) и закончить запрос. true — запрос
+void upEnd(size_t upto) {
+  if (!s_up.running) return;
+  s_up.early = s_up.sent;
+  upReady(upto);  // сначала граница, потом last: задача читает их в обратном порядке
+  s_up.last = true;
+}
+
+// Плата решила, что фраза для сервера: закончить запрос. true — запрос
 // завершён, ok — с ответом (иначе r.error). false — поток не удался (или его
 // не было): фразу стоит отправить целиком.
 bool upFinish(Session &ss, size_t from, size_t to, String &resp, Result &r, bool &ok, uint32_t &early) {
   ok = false;
-  early = s_up.sent * (s_up.mulaw ? 1 : 2);
+  early = s_up.early * (s_up.mulaw ? 1 : 2);
   if (!s_up.running && !s_up.open) return false;
   if (s_up.from != from) {  // фраза началась не там, где поток (не должно быть)
     upDiscard();
     return false;
   }
-  upReady(to);
-  upJoin();
+  upJoin();  // хвост и метку конца задача досылает сама (upEnd)
   if (!s_up.ok || s_up.from + s_up.sent != to) {
     upDiscard();
     return false;
@@ -977,7 +1003,9 @@ void request(const Request &q) {
       startWarm(ss);  // TLS-рукопожатие — пока человек говорит
       s_up.ss = &ss;  // фраза пойдёт на сервер, пока записывается
       const bool got = capture(q.gen, r, buf, from, n);
-      // Запись кончилась — до решения задача отправки дошлёт то, что уже можно
+      // Запись кончилась — хвост и метка конца уходят, не дожидаясь решения:
+      // сервер распознаёт фразу, пока модель её досматривает
+      if (got) upEnd(from + n);
       if (got && !waitDecision(q.gen)) {
         setCapture(Backend::PhraseState::Dropped);
         upDiscard();
@@ -987,7 +1015,8 @@ void request(const Request &q) {
       }
       if (n) {
         setCapture(Backend::PhraseState::Sent);
-        t0 = millis();  // время ответа считаем от конца фразы, а не от начала записи
+        t0 = millis();  // время ответа считаем от решения, а само решение — отдельно
+        tm.decideMs = t0 - s_capEndMs.load();
         tm.upBytes = n * sizeof(int16_t);
         const bool streamed = s_up.running || s_up.open;
         if (upFinish(ss, from, from + n, resp, r, ok, tm.early)) {

@@ -3,6 +3,7 @@
   uvicorn sfera_server.app:app --host 0.0.0.0 --port 8765
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -255,41 +256,79 @@ def pick_station(parsed: Parsed) -> None:
                          "stream": "/v1/radio/stream?id=" + urllib.parse.quote(st["id"])})
 
 
-async def _read_utterance(request: Request, is_mulaw: bool) -> bytes | None:
+# Метка «фраза закончилась» в конце звука (запрос с X-Sfera-End-Mark: 1). Плата
+# ещё ~0,8 с решает, нужен ли ей сервер, а звук уже весь здесь: распознаём сразу.
+# Та же строка — kEndMark в src/server_link.cpp
+END_MARK = b"SFERA-PHRASE-END"
+
+
+async def _read_utterance(request: Request, is_mulaw: bool, on_end=None) -> bytes | None:
     """Тело фразы. Колонка шлёт его по кускам (chunked), пока человек говорит
     (docs/PROTOCOL.md) — читаем по мере прихода, лишнее отсекаем сразу.
+    on_end(тело) — пришла метка конца фразы, но запрос ещё открыт.
     None — колонка оборвала запрос: команду выполнила сама или ложное начало."""
-    limit = MAX_UTTERANCE_S * RATE * (1 if is_mulaw else 2)
+    marked = request.headers.get("x-sfera-end-mark") == "1"
+    limit = MAX_UTTERANCE_S * RATE * (1 if is_mulaw else 2) + (len(END_MARK) if marked else 0)
     body = bytearray()
     try:
         async for chunk in request.stream():
             body += chunk
             if len(body) > limit:
                 raise HTTPException(413, f"не длиннее {MAX_UTTERANCE_S} с")
+            if marked and chunk and on_end and body.endswith(END_MARK):
+                on_end(bytes(body[:-len(END_MARK)]))
     except ClientDisconnect:
         return None
+    if marked and body.endswith(END_MARK):
+        del body[-len(END_MARK):]
     return bytes(body)
+
+
+def _transcribe(pcm: bytes) -> tuple[str, int]:
+    """Текст и сколько мс ушло на распознавание."""
+    t0 = time.time()
+    text = _models["stt"].transcribe(pcm)
+    return text, int((time.time() - t0) * 1000)
 
 
 @app.post("/v1/utterance")
 async def utterance(request: Request):
     is_mulaw = request.headers.get("content-type", "").split(";")[0].strip() == MULAW_TYPE
-    pcm = await _read_utterance(request, is_mulaw)
+    from starlette.concurrency import run_in_threadpool
+    early: tuple[bytes, asyncio.Future] | None = None
+
+    def on_end(body: bytes) -> None:
+        """Распознать заранее. Только распознать: отвечать и запоминать фразу
+        можно, лишь когда плата решит, что она для сервера (конец запроса)."""
+        nonlocal early
+        pcm = mulaw.decode(body) if is_mulaw else body
+        if len(pcm) < RATE // 5 or len(pcm) % 2:
+            return
+        task = asyncio.ensure_future(run_in_threadpool(_transcribe, pcm))
+        # Плата оборвала запрос — результат никто не ждёт, и ошибка не нужна
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        early = (body, task)
+
+    pcm = await _read_utterance(request, is_mulaw, on_end)
     if pcm is None:
         return Response(status_code=499)  # отвечать некому
+    ready = early[1] if early and early[0] == pcm else None  # распознаём ровно эту фразу
     if is_mulaw:
         pcm = mulaw.decode(pcm)
     if len(pcm) < RATE // 5 or len(pcm) % 2:
         raise HTTPException(400, "нужен PCM 16 кГц 16 бит моно")
-    from starlette.concurrency import run_in_threadpool
     inline, fmt = _inline(request), _audio_format(request)
+    t0 = time.time()
+    text, stt_ms = await (ready if ready else run_in_threadpool(_transcribe, pcm))
+    # stt — сколько распознавания ждали; остальное прошло, пока плата решала
+    stt = {"stt": stt_ms}
+    if ready:
+        waited = int((time.time() - t0) * 1000)
+        stt = {"stt": waited, "stt_early": max(0, stt_ms - waited)}
 
     def work() -> dict:
-        t0 = time.time()
-        text = _models["stt"].transcribe(pcm)
-        stt_ms = int((time.time() - t0) * 1000)
         parsed, timing = understand(text)
-        return _respond(parsed, text, {"stt": stt_ms, **timing}, inline, fmt)
+        return _respond(parsed, text, {**stt, **timing}, inline, fmt)
     return await run_in_threadpool(work)
 
 

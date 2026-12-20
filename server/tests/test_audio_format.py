@@ -124,3 +124,106 @@ def test_utterance_client_gone_not_transcribed(client):
             yield PCM[:640]
             raise ClientDisconnect()
     assert asyncio.run(server._read_utterance(Gone(), False)) is None
+
+
+# --- Метка конца фразы: распознавание до конца запроса ---
+
+class Board:
+    """Запрос колонки, который управляется по шагам: звук, метка, решение платы."""
+
+    def __init__(self, ctype="application/octet-stream", mark=True):
+        import asyncio
+
+        from starlette.requests import Request
+        self.q = asyncio.Queue()
+        headers = [(b"content-type", ctype.encode())] + ([(b"x-sfera-end-mark", b"1")] if mark else [])
+        self.request = Request({"type": "http", "method": "POST", "path": "/v1/utterance", "query_string": b"",
+                                "headers": headers}, self.q.get)
+        self.answer = asyncio.ensure_future(server.utterance(self.request))
+
+    def send(self, data):
+        self.q.put_nowait({"type": "http.request", "body": data, "more_body": True})
+
+    def finish(self):
+        self.q.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+
+    def hang_up(self):
+        self.q.put_nowait({"type": "http.disconnect"})
+
+
+async def until(cond):
+    import asyncio
+    async with asyncio.timeout(5):
+        while not cond():
+            await asyncio.sleep(0.005)
+
+
+@pytest.mark.parametrize("kind", ["pcm", "mulaw"])
+def test_end_mark_transcribes_before_request_ends(client, kind):
+    import asyncio
+    body = mulaw.encode(PCM) if kind == "mulaw" else PCM
+    want = mulaw.decode(body) if kind == "mulaw" else PCM
+
+    async def run():
+        b = Board("audio/basic" if kind == "mulaw" else "application/octet-stream")
+        # метка приходит разрезанной между кусками
+        b.send(body + server.END_MARK[:7])
+        b.send(server.END_MARK[7:])
+        await until(lambda: client.stt.got is not None)  # запрос ещё открыт
+        assert client.stt.got == want and not b.answer.done()
+        client.stt.got = None
+        b.finish()
+        out = await b.answer
+        assert client.stt.got is None  # второй раз не распознаёт
+        assert out["text"] == "сколько времени" and "stt_early" in out["timing_ms"]
+    asyncio.run(run())
+
+
+def test_end_mark_then_hang_up_is_not_answered(client, monkeypatch):
+    import asyncio
+    understood = []
+    monkeypatch.setattr(server, "understand", lambda text: understood.append(text))
+
+    async def run():
+        b = Board()
+        b.send(PCM + server.END_MARK)
+        await until(lambda: client.stt.got is not None)
+        b.hang_up()  # команду выполнила плата
+        assert (await b.answer).status_code == 499
+    asyncio.run(run())
+    assert not understood
+
+
+def test_sound_after_mark_is_transcribed_again(client):
+    import asyncio
+
+    async def run():
+        b = Board()
+        b.send(PCM + server.END_MARK)
+        await until(lambda: client.stt.got is not None)
+        b.send(PCM)
+        b.finish()
+        assert "stt_early" not in (await b.answer)["timing_ms"]
+        assert client.stt.got == PCM + server.END_MARK + PCM
+    asyncio.run(run())
+
+
+def test_end_mark_ignored_without_header(client):
+    r = client.post("/v1/utterance", content=PCM + server.END_MARK)
+    assert r.status_code == 200 and client.stt.got == PCM + server.END_MARK
+
+
+def test_early_stt_error_is_reported(client, monkeypatch):
+    import asyncio
+
+    def boom(pcm):
+        raise RuntimeError("нет модели")
+    monkeypatch.setattr(client.stt, "transcribe", boom)
+
+    async def run():
+        b = Board()
+        b.send(PCM + server.END_MARK)
+        b.finish()
+        with pytest.raises(RuntimeError):
+            await b.answer
+    asyncio.run(run())

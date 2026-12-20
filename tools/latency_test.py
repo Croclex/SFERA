@@ -2,7 +2,7 @@
 """Живая проверка скорости ответа: сколько уходит на отправку фразы и сервер.
 
 Скрипт подсказывает вопросы, а из лога платы берёт строки
-  [SRV] ответ через 1845 мс после фразы, …
+  [SRV] ответ через 1845 мс после фразы (из них решение платы 800 мс), …
   [SRV]   запрос … отправка 66 КБ и сеть ~95 мс, сервер 1750 мс (распознавание 783, …, LLM 967, …)
 и сводит: сеть (отправка фразы), распознавание, LLM, итог до ответа.
 Сеть > 1 с — заминка Wi-Fi (см. tools/wifi_check.py).
@@ -36,7 +36,10 @@ args = ap.parse_args()
 
 p = serial.Serial(args.port, 921600, timeout=0.2)
 log = open(time.strftime("ml/exports/latency_%Y%m%d_%H%M%S.log"), "w")
-TOTAL = re.compile(r"\[SRV\] ответ через (\d+) мс после фразы")
+# «после фразы» — от конца записи; решение платы в эту сумму входит (в прошивках
+# до v0.0.16 включительно время считалось от решения и в строке его нет)
+TOTAL = re.compile(r"\[SRV\] ответ через (\d+) мс после фразы(?: \(из них решение платы (\d+) мс\))?")
+STT_EARLY = re.compile(r"распознавание \d+ \+ (\d+) заранее")
 EARLY = re.compile(r"(\d+) КБ ушли (?:заранее|во время фр)")
 REQ = re.compile(r"отправка (\d+) КБ.*?сеть ~(\d+) мс, сервер (\d+) мс \(распознавание (\d+).*?LLM (\d+)")
 
@@ -59,11 +62,12 @@ for _ in lines(2):
 for i, phrase in enumerate(PHRASES[:args.n], 1):
     print(f"\n{i}/{args.n}. Скажите: «Привет, Сфера», дождитесь сигнала, потом: «{phrase}»", flush=True)
     total = req = None
+    decide = 0
     end = time.time() + 30
     while time.time() < end and not req:
         for line in lines(0.5):
             if m := TOTAL.search(line):
-                total = int(m.group(1))
+                total, decide = int(m.group(1)), int(m.group(2) or 0)
             if total and (m := REQ.search(line)):
                 req = tuple(int(x) for x in m.groups())
                 break
@@ -72,10 +76,12 @@ for i, phrase in enumerate(PHRASES[:args.n], 1):
         continue
     kb, net, server, asr, llm = req
     early = EARLY.search(line)
-    rows.append((total, net, asr, llm, kb))
+    stt_early = STT_EARLY.search(line)
+    rows.append((total, net, asr, llm, kb, total - decide, decide))
     print(f"   до ответа {total} мс: отправка {kb} КБ" + (f" (из них заранее {early.group(1)} КБ)" if early else
                                                        " (целиком после фразы)") +
-          f", сеть {net} мс, распознавание {asr}, LLM {llm}", flush=True)
+          f", решение платы {decide}, сеть {net} мс, распознавание {asr}"
+          + (f" (+{stt_early.group(1)} пока плата решала)" if stt_early else "") + f", LLM {llm}", flush=True)
     end = time.time() + 30
     while time.time() < end:  # дождаться конца разговора (5 с без фразы)
         if any("жду wake word" in l for l in lines(0.5)):
@@ -106,8 +112,10 @@ if rows:
         v = sorted(r[k] for r in rows)
         return f"медиана {v[len(v) // 2]}, макс {v[-1]}"
     print(f"до ответа, мс:     {stat(0)}")
+    print(f"решение платы, мс: {stat(6)}")
+    print(f"после решения, мс: {stat(5)}  ← так считали до v0.0.16")
     print(f"сеть, мс:          {stat(1)}; заминок > 1 с: {sum(r[1] > 1000 for r in rows)}")
-    print(f"распознавание, мс: {stat(2)}")
+    print(f"распознавание, мс: {stat(2)}  (сколько его ждали)")
     print(f"LLM, мс:           {stat(3)}")
 print(f"Лог: {log.name}")
 log.close()
