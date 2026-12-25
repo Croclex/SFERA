@@ -4,7 +4,7 @@
 
 from datetime import datetime, timedelta
 
-from . import weather
+from . import weather, weather_text
 from .numbers import with_unit, words
 from .rules import Parsed
 
@@ -69,32 +69,18 @@ def timer_left_reply(seconds: int) -> str:
     return f"Таймер прозвенит через {duration_words(seconds)}."
 
 
-def temp_words(t: int) -> str:
-    """«плюс пять градусов», «минус один градус», «ноль градусов»."""
-    if t == 0:
-        return "ноль градусов"
-    sign = "плюс " if t > 0 else "минус "
-    return sign + with_unit(abs(t), "градус", "градуса", "градусов")
-
-
 def weather_reply(city: str | None, when: str, default_city: str) -> str:
     place = weather.geocode(city or default_city)
     if place is None:
         return f"Не нашла город {city}." if city else "Не получилось узнать погоду."
     fc = weather.forecast(place)
-    where = "в " + weather.prepositional(place.name)
-    if when == "now":
-        d = fc["days"][0]
-        return (f"Сейчас {where} {temp_words(fc['now']['temp'])}, {weather.describe(fc['now']['code'])}. "
-                f"Днём {temp_words(d['max'])}.")
-    idx = {"today": 0, "tomorrow": 1, "after_tomorrow": 2}[when]
-    d = fc["days"][idx]
-    head = {0: "Сегодня", 1: "Завтра", 2: "Послезавтра"}[idx]
-    text = (f"{head} {where} {weather.describe(d['code'])}, днём {temp_words(d['max'])}, "
-            f"ночью {temp_words(d['min'])}.")
-    if idx == 0:
-        text += f" Сейчас {temp_words(fc['now']['temp'])}."
-    return text
+    # Свой город не называем: и так понятно, о чём речь
+    where = ""
+    if city and place != weather.geocode(default_city):
+        where = " в " + weather.prepositional(place.name)
+    if when in ("now", "today"):
+        return weather_text.today(fc, where)
+    return weather_text.day(fc, {"tomorrow": 1, "after_tomorrow": 2}[when], where)
 
 
 def build(p: Parsed, now: datetime, default_city: str) -> str | None:

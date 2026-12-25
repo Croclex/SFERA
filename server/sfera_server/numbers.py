@@ -165,6 +165,21 @@ def words(n: int, gender: str = "m", case: str = "nom") -> str:
     return " ".join(parts)
 
 
+_GEN_YO = {3: "трёх", 4: "четырёх"}  # в таблице разбора «ё» заменена на «е»
+
+
+def words_gen(n: int) -> str:
+    """Родительный падеж, 0–199: «двадцати шести», «трёх», «сорока одного»."""
+    if n < 0:
+        return "минус " + words_gen(-n)
+    if n >= 100:
+        return "ста" + (" " + words_gen(n - 100) if n > 100 else "")
+    if n < 20:
+        return {0: "нуля", 1: "одного", **_GEN_YO}.get(n) or (_UNITS[n][2] if n == 2 else _UNITS[n][1])
+    t, u = divmod(n, 10)
+    return _TENS[t * 10][1] + (" " + words_gen(u) if u else "")
+
+
 def plural(n: int, one: str, few: str, many: str) -> str:
     """Форма слова после числа: 1 минута, 2 минуты, 5 минут."""
     n = abs(n)

@@ -12,6 +12,8 @@ from dataclasses import dataclass
 import httpx
 import pymorphy3
 
+from . import weather_text
+
 GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 FORECAST_TTL_S = 600
@@ -84,7 +86,7 @@ def geocode(city: str) -> Place | None:
 
 
 def forecast(place: Place) -> dict:
-    """Текущая погода и на 3 дня: {"now": {temp, code}, "days": [{max, min, code}, …]}."""
+    """Погода сейчас и по часам на 4 дня (weather_text.parse)."""
     key = (round(place.lat, 3), round(place.lon, 3))
     with _lock:
         hit = _fc_cache.get(key)
@@ -92,18 +94,13 @@ def forecast(place: Place) -> dict:
             return hit[1]
     r = httpx.get(FORECAST_URL, params={
         "latitude": place.lat, "longitude": place.lon,
-        "current": "temperature_2m,weather_code",
-        "daily": "weather_code,temperature_2m_max,temperature_2m_min",
-        "timezone": "auto", "forecast_days": 3,
+        "current": "temperature_2m,apparent_temperature,weather_code",
+        "hourly": "temperature_2m,apparent_temperature,weather_code,precipitation_probability,"
+                  "precipitation,wind_gusts_10m",
+        "wind_speed_unit": "ms", "timezone": "auto", "forecast_days": 4,
     }, timeout=10)
     r.raise_for_status()
-    j = r.json()
-    d = j["daily"]
-    data = {
-        "now": {"temp": round(j["current"]["temperature_2m"]), "code": j["current"]["weather_code"]},
-        "days": [{"max": round(d["temperature_2m_max"][i]), "min": round(d["temperature_2m_min"][i]),
-                  "code": d["weather_code"][i]} for i in range(len(d["time"]))],
-    }
+    data = weather_text.parse(r.json())
     with _lock:
         _fc_cache[key] = (time.time(), data)
     return data
