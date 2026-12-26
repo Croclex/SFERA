@@ -17,6 +17,8 @@ from collections import deque
 
 from .rates import INTENTS
 
+PENDING_S = 60  # сколько ждать ответа на «Когда напомнить?»
+
 
 class Dialog:
     def __init__(self, ttl_s: float = 300, max_turns: int = 6) -> None:
@@ -29,6 +31,7 @@ class Dialog:
         self._quotes: deque = deque(maxlen=2)
         self._aside = False
         self._reply = ""
+        self._pending: tuple[float, dict] | None = None
         self.last = 0.0
         self._lock = threading.Lock()
 
@@ -54,6 +57,20 @@ class Dialog:
         now = time.time() if now is None else now
         with self._lock:
             return "" if now - self.last > self.ttl_s else self._reply
+
+    def pending(self, now: float | None = None) -> dict | None:
+        """Уточняющий вопрос, на который колонка ждёт ответа (clarify.py)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            return self._pending[1] if self._pending and now - self._pending[0] <= PENDING_S else None
+
+    def ask(self, pending: dict | None, question: str = "", now: float | None = None) -> None:
+        """Колонка задала вопрос; None — ответ получен или разговор о другом."""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._pending = (now, pending) if pending else None
+            if pending:
+                self._reply, self.last = question, now
 
     def touch(self) -> None:
         """Разговор продолжается, но запоминать нечего («повтори»)."""

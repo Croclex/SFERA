@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import __version__, mulaw, noise, radio, replies, rules, runtime, telegram
+from . import __version__, clarify, mulaw, noise, radio, replies, rules, runtime, telegram
 from .config import CONFIG
 from .dialog import Dialog
 from .rules import Parsed
@@ -127,6 +127,7 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt:
     длина JSON со \n — в X-Sfera-Json-Length."""
     now = CONFIG.now()
     t0 = time.time()
+    question = clarify.missing(parsed)
     try:
         reply = replies.build(parsed, now, CONFIG.city)
     except Exception as e:  # сеть до Open-Meteo, CoinGecko, ЦБ и т. п.
@@ -138,7 +139,8 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt:
     timing["tts"] = int((time.time() - t0) * 1000)
     out = {
         "text": text,
-        "intent": parsed.intent,
+        # Напоминание без текста плата поставить не должна: сначала спросим, о чём
+        "intent": "none" if question else parsed.intent,
         "slots": {k: v for k, v in parsed.slots.items() if k not in ("reason", "answer", "say")},
         "reply": reply,
         "audio": None if inline else _store_audio(pcm),
@@ -161,9 +163,18 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt:
 def remember(text: str, parsed: Parsed, reply: str | None) -> None:
     """Память разговора: фразы пользователя и ответы — для следующего вопроса
     к LLM. Прощание и непонятое («не поняла») не запоминаются."""
+    if not text.strip():  # фраза самой платы (/v1/say, /v1/intent)
+        return
+    question = clarify.missing(parsed)
+    if question:
+        DIALOG.ask(question, reply or "")
+        return
     if parsed.intent == "repeat":
         DIALOG.touch()
-    elif text.strip() and parsed.intent not in ("none", "bye"):
+        return
+    if parsed.intent != "none":  # непонятое — колонка всё ещё ждёт ответа
+        DIALOG.ask(None)
+    if parsed.intent not in ("none", "bye"):
         DIALOG.add(text.strip(), parsed.intent, reply, slots=parsed.slots)
 
 
@@ -223,16 +234,25 @@ def understand(text: str) -> tuple[Parsed, dict]:
     if not text.strip():
         return Parsed("none", {"reason": "empty"}), timing
     # Выдумки Whisper на музыке («ПОЗИТИВНАЯ МУЗЫКА», «Продолжение следует…»)
+    # Одни цифры («19:30») — тоже шум, если колонка не спрашивала время
+    pending = DIALOG.pending()
     clean, dropped = noise.strip(text)
-    if dropped:
+    if dropped and not (pending and not clean and any(c.isdigit() for c in text)):
         if not clean:
             return Parsed("none", {"reason": "noise"}), timing
         text = clean
+    # Ответ на вопрос колонки: «Когда напомнить?» — «через пять минут»
+    parsed = clarify.answer(pending, text, CONFIG.now()) if pending else None
+    if parsed:
+        timing["rules"] = int((time.time() - t0) * 1000)
+        return parsed, timing
     parsed = rules.parse(text, CONFIG.now(), DIALOG.quotes(), DIALOG.aside)
     if parsed and parsed.intent == "repeat":
         parsed.slots["answer"] = DIALOG.last_reply()
     timing["rules"] = int((time.time() - t0) * 1000)
-    if parsed is None or parsed.intent == "none":
+    # «Поставь будильник» — спросить время можно и без LLM
+    short = parsed is not None and clarify.missing(parsed) is not None and len(text.split()) <= 3
+    if (parsed is None or parsed.intent == "none") and not short:
         from_llm = ask_llm(text, timing)
         # переспрос правил («на какое время?») точнее, чем «не поняла» от LLM
         if from_llm and (from_llm.intent != "none" or parsed is None):

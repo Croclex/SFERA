@@ -90,7 +90,9 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
     if i == "alarm_set":
         return f"Будильник на {clock_words(s['hour'], s['minute'])}, {DAY_WORDS[s['day']]}."
     if i == "reminder_set":
-        what = f": {s['text']}" if s.get("text") else ""
+        if not s.get("text"):
+            return "О чём напомнить?"
+        what = f": {s['text']}" if s["text"] != "напоминание" else ""
         return f"Напомню {DAY_WORDS[s['day']]} в {clock_words(s['hour'], s['minute'])}{what}."
     if i in ("alarm_cancel", "reminder_cancel"):
         what = "будильник" if i == "alarm_cancel" else "напоминание"
@@ -140,6 +142,8 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
         return f"Не нашла радиостанцию {q}." if q else "Не нашла радиостанцию."
     if i == "radio_stop":
         return "Выключила радио."
+    if i == "cancelled":
+        return "Хорошо, не буду."
     if i == "repeat":
         return s.get("answer") or "Пока нечего повторять."
     if i == "answer":

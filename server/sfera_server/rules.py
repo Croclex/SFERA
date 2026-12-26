@@ -21,6 +21,7 @@ class Parsed:
 HOUR_UNIT = {"час", "часа", "часов", "ч"}
 MIN_UNIT = {"минута", "минуту", "минуты", "минут", "мин"}
 SEC_UNIT = {"секунда", "секунду", "секунды", "секунд", "сек"}
+DAY_WORDS = {"сегодня", "завтра", "послезавтра"}
 DAYPART = {"утра", "утром", "дня", "днем", "вечера", "вечером", "ночи", "ночью"}
 CANCEL = {"отмени", "отменить", "удали", "удалить", "выключи", "сними", "убери", "отключи", "стоп", "останови",
           "остановить", "сбрось", "выруби"}
@@ -273,8 +274,8 @@ def parse(text: str, now: datetime, quotes: list = (), aside: bool = False) -> P
         if any(t in CANCEL for t in toks):
             return Parsed("reminder_cancel", _cancel_slots(toks))
         p = _timed("reminder_set", toks, now)
-        if p.intent == "reminder_set":
-            p.slots["text"] = _reminder_text(toks)
+        # Без времени колонка его спросит, а текст уже известен
+        p.slots["text"] = _reminder_text(toks)
         return p
 
     if _has(toks, "погод", "градус", "температур"):
