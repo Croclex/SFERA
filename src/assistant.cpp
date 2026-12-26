@@ -13,6 +13,7 @@
 #include "radio.h"
 #include "server_link.h"
 #include "settings.h"
+#include "setup_portal.h"
 #include "voice.h"
 #include "wall_clock.h"
 
@@ -45,6 +46,9 @@ bool s_ringUnsure = false;
 // Сервер задал вопрос («Когда напомнить?»): следующая фраза — ответ на него,
 // его разбирает сервер. Модель слышит в «Отмена» команду «Отмени таймер»
 bool s_answering = false;
+// После wake word ещё ничего не сделано: промолчать при включённой точке
+// доступа — попросить повторить её пароль
+bool s_onlyWake = false;
 
 void enterListening(uint32_t now, uint32_t extraMs = 0) {
   s_state = State::Listening;
@@ -83,6 +87,7 @@ void runCommand(const Command *cmd, const DetectionEvent &ev) {
   if (phraseActive()) Backend::cancel();
   s_phraseGen = 0;
   s_ringUnsure = false;
+  s_onlyWake = false;
 
   // Любая распознанная после wake word команда — короткая белая вспышка
   const uint32_t flashMs = Led::flash();
@@ -272,6 +277,7 @@ void handle(const DetectionEvent &ev, uint32_t now) {
                       LISTEN_WINDOW_MS / 1000);
       AudioOut::playWake();
       enterListening(now);
+      s_onlyWake = true;
       startPhrase();
     } else {
       Console::printf("[ASR] '%s' %.2f%s проигнорировано: сначала wake word\n", ev.label, ev.confidence, src);
@@ -457,6 +463,7 @@ void handleResult(Backend::Result &r, uint32_t now) {
     return;
   }
   if (mine) s_phraseGen = 0;
+  if (mine && r.ok) s_onlyWake = false;
   if (mine) s_answering = r.ok && r.ask;
   if (mine) s_ringUnsure = r.ok ? !strcmp(r.intent, "none") : !r.silence;
 
@@ -606,6 +613,8 @@ void Assistant::update(uint32_t now) {
     Console::printf("[ASR] %d с без команд → жду wake word\n", LISTEN_WINDOW_MS / 1000);
     if (Alarms::held() && s_ringUnsure) {
       Alarms::resume();
+    } else if (s_onlyWake && !Alarms::ringing() && Portal::sayPassword()) {
+      Console::printf("[SETUP] повторяю пароль сети для настройки\n");
     } else {
       // Разбудили во время звонка и ничего не сказали — человек проснулся
       Alarms::stopRinging();

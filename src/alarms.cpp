@@ -32,9 +32,17 @@ char s_ringNote[64] = "";
 
 bool s_timerOn = false;
 uint32_t s_timerEnd = 0;  // millis()
+int64_t s_timerAt = 0;    // то же в секундах Unix, как в NVS; 0 — ещё не сохранён
+int64_t s_timerRestore = 0;  // таймер из NVS ждёт, пока станет известно время
 uint32_t s_lastCheck = 0;
 
 void save() { Settings::saveBlob("alarms", s_alarms, s_count * sizeof(Alarm)); }
+
+void saveTimer(int64_t at) {
+  if (at == s_timerAt) return;
+  s_timerAt = at;
+  Settings::saveBlob("timer", &at, at ? sizeof(at) : 0);
+}
 
 void sortAlarms() {
   for (size_t i = 1; i < s_count; i++) {
@@ -91,6 +99,31 @@ void playPattern() {
   Led::blink(2, 255, 120, 0, 150, 150);
 }
 
+// Раз в секунду, когда время известно: вернуть таймер после перезагрузки и
+// сохранить тот, что запустили, пока часов не было
+void syncTimer() {
+  const int64_t now = time(nullptr);
+  if (s_timerRestore) {
+    const int64_t left = s_timerRestore - now;
+    s_timerRestore = 0;
+    if (left > 0) {
+      s_timerOn = true;
+      s_timerEnd = millis() + (uint32_t)left * 1000;
+      Console::printf("[TIMER] продолжаю после перезагрузки: осталось %ld с\n", (long)left);
+      return;
+    }
+    saveTimer(0);
+    if (-left > TIMER_MISSED_MAX_S) {
+      Console::printf("[TIMER] закончился без питания %ld мин назад — забываю\n", (long)(-left / 60));
+      return;
+    }
+    Console::printf("[TIMER] закончился без питания %ld с назад — звоню\n", (long)-left);
+    startRing(Ring::Timer, nullptr);
+  } else if (s_timerOn && !s_timerAt) {
+    saveTimer(now + Alarms::timerLeft());
+  }
+}
+
 void fire(const Alarm &a) {
   tm t;
   const time_t at = (time_t)a.at;
@@ -116,12 +149,15 @@ void Alarms::begin() {
   s_count = got / sizeof(Alarm);
   sortAlarms();
   if (s_count) Console::printf("[ALARM] будильников в памяти: %u\n", (unsigned)s_count);
+  int64_t at = 0;
+  if (Settings::loadBlob("timer", &at, sizeof(at)) == sizeof(at)) s_timerAt = s_timerRestore = at;
 }
 
 void Alarms::update(uint32_t nowMs) {
   // Таймер
   if (s_timerOn && (int32_t)(nowMs - s_timerEnd) >= 0) {
     s_timerOn = false;
+    saveTimer(0);
     Console::printf("[TIMER] время вышло\n");
     startRing(Ring::Timer, nullptr);
   }
@@ -130,7 +166,9 @@ void Alarms::update(uint32_t nowMs) {
   if (nowMs - s_lastCheck >= 1000) {
     s_lastCheck = nowMs;
     tm t;
-    if (s_count && WallClock::now(t)) {
+    const bool clock = WallClock::now(t);
+    if (clock) syncTimer();
+    if (s_count && clock) {
       const time_t now = time(nullptr);
       bool changed = false;
       while (s_count && s_alarms[0].at <= now) {
@@ -274,6 +312,7 @@ void Alarms::print() {
                     t.tm_mday, t.tm_hour, t.tm_min, s_alarms[i].note);
   }
   if (s_timerOn) Console::printf("[TIMER] осталось %ld с\n", (long)timerLeft());
+  if (s_timerRestore) Console::printf("[TIMER] есть сохранённый, продолжу, когда узнаю время\n");
   if (s_ring != Ring::None) Console::printf("[ALARM] звонит%s\n", s_held ? " (на паузе)" : "");
 }
 
@@ -321,12 +360,17 @@ bool Alarms::snooze() {
 void Alarms::startTimer(uint32_t seconds) {
   s_timerOn = true;
   s_timerEnd = millis() + seconds * 1000;
+  s_timerRestore = 0;  // новый таймер заменяет прежний
+  tm t;
+  saveTimer(WallClock::now(t) ? (int64_t)time(nullptr) + seconds : 0);
   Console::printf("[TIMER] на %lu с\n", (unsigned long)seconds);
 }
 
 bool Alarms::cancelTimer() {
-  const bool was = s_timerOn || s_ring == Ring::Timer;
+  const bool was = s_timerOn || s_timerRestore || s_ring == Ring::Timer;
   s_timerOn = false;
+  s_timerRestore = 0;
+  saveTimer(0);
   if (s_ring == Ring::Timer) stopRinging();
   return was;
 }

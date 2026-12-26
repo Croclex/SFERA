@@ -362,7 +362,7 @@ bool idle() {
 }
 
 bool readyToInstall(uint32_t now) {
-  if (Alarms::ringing() || Alarms::timerLeft() >= 0) return false;  // таймер живёт только в памяти
+  if (Alarms::ringing() || Alarms::timerLeft() >= 0) return false;  // после перезагрузки таймер ждал бы время из сети
   switch (s_src) {
     case Source::Serial:
       return true;

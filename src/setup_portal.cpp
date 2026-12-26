@@ -24,6 +24,7 @@ uint32_t s_offlineSince = 0;  // с какого момента нет Wi-Fi (0 
 uint32_t s_savedAt = 0;       // когда сохранили новую сеть (0 — не сохраняли)
 uint32_t s_stopAt = 0;        // выключить точку доступа в этот момент (0 — нет)
 String s_savedSsid;
+char s_pass[SETUP_AP_PASS_LEN + 1] = "";  // пароль точки доступа, новый при каждом start()
 Led::Mode s_prevLed = Led::Mode::Idle;
 
 String esc(const String &s) {
@@ -79,7 +80,36 @@ String statusLine() {
   return "<p class=bad>Не подключена к «" + esc(ssid) + "»: " + esc(WallClock::lastError()) + "</p>";
 }
 
+// Страница — только для подключённых к точке доступа. WebServer слушает и
+// домашнюю сеть, а там пароль точки никто не спросит
+bool fromAp() {
+  if (s_web->client().localIP() == IPAddress(192, 168, 4, 1)) return true;
+  s_web->send(403, "text/plain; charset=utf-8", "Откройте страницу через сеть " SETUP_AP_SSID);
+  return false;
+}
+
+// «Пароль от сети…», цифры по четыре, «Повторяю», ещё раз. withIntro — сначала
+// «Не могу подключиться…». Очередь звука — 24 места, здесь 21
+void speakPassword(bool withIntro) {
+  if (!Voice::has("n0")) {  // прошивка новее фрагментов: нужен uploadfs
+    Console::printf("[SETUP] нет голосовых цифр (pio run -t uploadfs) — пароль только здесь\n");
+    AudioOut::playError();
+    return;
+  }
+  if (withIntro) Voice::say("setup_net");
+  Voice::say("setup_pass");
+  for (int k = 0; k < 2; k++) {
+    if (k) Voice::say("setup_again");
+    for (int i = 0; i < SETUP_AP_PASS_LEN; i++) {
+      if (i && i % 4 == 0) AudioOut::tone(0, 350);
+      const char id[] = {'n', s_pass[i], 0};
+      Voice::say(id);
+    }
+  }
+}
+
 void handleRoot() {
+  if (!fromAp()) return;
   s_lastActivity = millis();
   if (s_web->hasArg("rescan")) WiFi.scanNetworks(true);
   const int n = WiFi.scanComplete();
@@ -110,12 +140,15 @@ void handleRoot() {
        "\" placeholder=\"https://….ts.net\">";
   b += String("<label>Ключ доступа <small>(") + (Backend::hasKey() ? "задан" : "не задан") +
        ")</small></label><input name=key type=password autocomplete=off placeholder=\"пусто — не менять\">";
+  if (Backend::hasKey())
+    b += "<small>Если меняете сеть, её пароль или адрес сервера, введите ключ заново: старый колонка сотрёт.</small>";
   b += "<button>Сохранить и подключиться</button></form>";
   b += "<p><small>Сеть «" SETUP_AP_SSID "» выключится сама, когда колонка подключится к Wi-Fi.</small></p>";
   sendPage(b);
 }
 
 void handleSave() {
+  if (!fromAp()) return;
   s_lastActivity = millis();
   String ssid = s_web->arg("ssid");
   ssid.trim();
@@ -124,22 +157,30 @@ void handleSave() {
     return;
   }
   String pass = s_web->arg("pass");
+  // Другая сеть, другой пароль той же сети (двойник с тем же именем) или другой
+  // адрес сервера — ключ может уйти чужому серверу
+  bool moved = ssid != Settings::wifiSsid() || (pass.length() && pass != Settings::wifiPass());
   // Пароль не введён и сеть та же — оставить сохранённый
   if (pass.isEmpty() && ssid == Settings::wifiSsid()) pass = Settings::wifiPass();
   const String home = s_web->arg("home");
   const String remote = s_web->arg("remote");
   const String key = s_web->arg("key");
+  moved = moved || home != Backend::address() || remote != Backend::remote();
+  // Стереть до смены адреса: запросы идут в другой задаче
+  const bool dropped = moved && Backend::hasKey() && key.isEmpty();
+  if (moved) Backend::setKey("");
   if (home != Backend::address()) Backend::setAddress(home);
   if (remote != Backend::remote()) Backend::setRemote(remote);
-  if (key.length()) Backend::setKey(key);
 
   Console::printf("[SETUP] сохранено: сеть «%s», сервер дома «%s», через интернет «%s»%s\n", ssid.c_str(),
-                  Backend::address().c_str(), Backend::remote().c_str(), key.length() ? ", новый ключ" : "");
+                  Backend::address().c_str(), Backend::remote().c_str(), key.length() ? ", новый ключ" : dropped ? ", ключ стёрт" : "");
   s_savedSsid = ssid;
   s_savedAt = millis();
   s_stopAt = 0;
   sendPage("<h1>Подключаюсь…</h1><div class=card><p id=st>Подключаюсь к «" + esc(ssid) +
-           "»…</p></div><script>let n=0;function p(){fetch('/status').then(r=>r.json()).then(j=>{"
+           "»…</p>" +
+           (dropped ? "<p class=bad>Ключ доступа стёрт: без него сервер не ответит. Введите его на этой странице.</p>" : "") +
+           "</div><script>let n=0;function p(){fetch('/status').then(r=>r.json()).then(j=>{"
            "const e=document.getElementById('st');if(j.connected){e.className='ok';e.innerHTML="
            "'Готово! Колонка подключилась к «'+j.ssid+'», IP '+j.ip+'.<br>Сеть «" SETUP_AP_SSID
            "» сейчас выключится — верните телефон в свою сеть.'}else if(++n>15){e.className='bad';"
@@ -148,6 +189,7 @@ void handleSave() {
   // Подключение — после ответа: страница должна успеть уйти
   delay(200);
   WallClock::setWifi(ssid, pass);
+  if (key.length()) Backend::setKey(key);  // уже не для прежней сети
 }
 
 // Подключена по-настоящему: сразу после сохранения WiFi.status() ещё
@@ -155,6 +197,7 @@ void handleSave() {
 bool online() { return WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0); }
 
 void handleStatus() {
+  if (!fromAp()) return;
   s_lastActivity = millis();
   const bool ok = online() && millis() - s_savedAt > 1500;
   String j = "{\"connected\":" + String(ok ? "true" : "false") + ",\"ssid\":\"" + jsonEsc(esc(WiFi.SSID())) +
@@ -165,6 +208,7 @@ void handleStatus() {
 
 // Любой другой адрес — на страницу настройки: так телефон показывает её сам
 void handleOther() {
+  if (!fromAp()) return;
   s_web->sendHeader("Location", "http://192.168.4.1/", true);
   s_web->send(302, "text/plain", "");
 }
@@ -196,7 +240,8 @@ bool Portal::start(const char *reason) {
   // Канал — как у домашней сети: у ESP32 одно радио, точка доступа и
   // подключение к роутеру работают на одном канале
   const int ch = WiFi.status() == WL_CONNECTED ? WiFi.channel() : 1;
-  if (!WiFi.softAP(SETUP_AP_SSID, SETUP_AP_PASS, ch)) {
+  for (int i = 0; i < SETUP_AP_PASS_LEN; i++) s_pass[i] = '0' + esp_random() % 10;  // Wi-Fi включён — случайность настоящая
+  if (!WiFi.softAP(SETUP_AP_SSID, s_pass, ch)) {
     Console::printf("[SETUP] не удалось включить точку доступа\n");
     s_active = false;
     return false;
@@ -219,9 +264,15 @@ bool Portal::start(const char *reason) {
   s_savedAt = s_stopAt = 0;
   s_prevLed = Led::Mode::Idle;
   Led::setMode(Led::Mode::Setup);
-  Console::printf("[SETUP] точка доступа «%s» (пароль %s) → http://192.168.4.1 — %s\n", SETUP_AP_SSID, SETUP_AP_PASS,
+  Console::printf("[SETUP] точка доступа «%s» (пароль %s) → http://192.168.4.1 — %s\n", SETUP_AP_SSID, s_pass,
                   reason);
-  Voice::say("setup_on");
+  speakPassword(!s_manual);
+  return true;
+}
+
+bool Portal::sayPassword() {
+  if (!s_active || s_savedAt || WiFi.softAPgetStationNum() > 0) return false;
+  speakPassword(false);
   return true;
 }
 
