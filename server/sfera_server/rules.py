@@ -5,6 +5,7 @@
 определяется по текущему времени. Всё, что правила не поняли, уходит в LLM.
 """
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -225,6 +226,15 @@ def _unit_seconds(u: str) -> int:
     return 1
 
 
+def _drop_bye(text: str) -> str | None:
+    """Фраза без отдельных предложений «Отбой.»; None — их нет. «Отбой?» и
+    «отбой» внутри предложения («что значит отбой») не считаются."""
+    parts = re.findall(r"[^.!?…]+[.!?…]*", text)
+    rest = [p for p in parts if "?" in p or not (w := tokens_with_numbers(p)) or set(w) - {"отбой", "сфера"}
+            or "отбой" not in w]
+    return None if len(rest) == len(parts) else "".join(rest)
+
+
 # --- Намерения ---------------------------------------------------------------------
 def parse(text: str, now: datetime, quotes: list = (), aside: bool = False) -> Parsed | None:
     """quotes, aside — прошлые вопросы о курсах в этом разговоре (Dialog)."""
@@ -237,6 +247,12 @@ def parse(text: str, now: datetime, quotes: list = (), aside: bool = False) -> P
         return Parsed("bye", {"thanks": "спасибо" in toks})
     if all(t in ACK_WORDS for t in toks) and any(t in ACK_KEYS for t in toks):
         return Parsed("none", {"reason": "ack"})
+    # «Отбой» на фоне телевизора или разговора: в записи есть и чужая речь. Если
+    # остальное — понятная команда («Поставь таймер на пять минут. Отбой»), она важнее
+    rest = _drop_bye(text)
+    if rest is not None:
+        command = parse(rest, now, quotes, aside)
+        return command if command and command.intent != "none" else Parsed("bye", {"thanks": False})
 
     # «Обнови прошивку», «обновись», «проверь обновления» — плата идёт на
     # GitHub (src/ota.cpp) и сама говорит, что нашла

@@ -194,3 +194,11 @@ def test_ack_does_not_swallow_phrases(say, monkeypatch):
     # LLM сама спросила — «Хорошо» ей и отвечает
     monkeypatch.setattr(say.llm, "parse", lambda *a, **k: Parsed("answer", {"answer": "Рассказать ещё?"}))
     assert talk(say, "Кто такой Эйнштейн?", "Хорошо")[0] == "answer"
+
+
+def test_bye_among_other_speech(say):
+    assert say("Это буми подарок. Отбой. Отбой. Я кажется, ты сюда буду.")[:2] == ("bye", "Хорошо, до связи!")
+    assert say.llm.asked == []
+    for start in ("Поставь напоминание", "Напомни через час"):  # и вместо ответа на вопрос
+        assert talk(say, start, "Выключить свет надо было. Отбой.")[0] == "bye"
+        assert say("Через пять минут")[0] == "none"

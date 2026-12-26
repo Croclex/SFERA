@@ -133,7 +133,7 @@ def answer(pending: dict, text: str, now: datetime) -> Parsed | None:
     if ask == "text":
         # «Проверить погоду», «выключить радио» — о чём напомнить, а «выключи
         # радио» — уже новая команда
-        if command and not _infinitive(toks[0]):
+        if command and (command.intent == "bye" or not _infinitive(toks[0])):
             return None
         if toks[0] in _ASKING or toks[:2] == ["что", "такое"]:
             return None
