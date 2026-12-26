@@ -8,7 +8,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from . import crypto, dates, fiat
+from . import rates
 from .numbers import ORDINAL_GEN, tokens_with_numbers
 
 
@@ -221,7 +221,8 @@ def _unit_seconds(u: str) -> int:
 
 
 # --- Намерения ---------------------------------------------------------------------
-def parse(text: str, now: datetime) -> Parsed | None:
+def parse(text: str, now: datetime, quotes: list = ()) -> Parsed | None:
+    """quotes — прошлые вопросы о курсах в этом разговоре (Dialog.quotes)."""
     toks = tokens_with_numbers(text)
     if not toks:
         return None
@@ -266,16 +267,11 @@ def parse(text: str, now: datetime) -> Parsed | None:
     if _has(toks, "погод", "градус", "температур"):
         return Parsed("weather", {"when": _weather_when(toks), "city": _city(toks)})
 
-    # «Какой курс биткоина», «сколько стоит эфир в рублях»
-    # и то же на прошлую дату: «сколько стоил доллар год назад»
-    when, rest = dates.extract(fiat.spell_signs(text), now.date())
-    coins = crypto.find(rest, when)
-    if coins:
-        return Parsed("crypto", coins)
-    # «Курс доллара», «сто долларов в рублях»
-    rate = fiat.find(rest, when)
+    # «Какой курс биткоина», «сто долларов в рублях», «сколько стоил доллар год
+    # назад», «насколько он вырос»
+    rate = rates.find(text, now.date(), quotes)
     if rate:
-        return Parsed("fiat", rate)
+        return Parsed(*rate)
 
     joined = " ".join(str(t) for t in toks)
     if "который час" in joined or "сколько времени" in joined or "сколько сейчас времени" in joined \

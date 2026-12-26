@@ -20,7 +20,8 @@ _STEMS = {1: "перв", 2: "втор", 3: "треть", 4: "четвёрт", 5:
           40: "сороков", 50: "пятидесят", 60: "шестидесят", 70: "семидесят", 80: "восьмидесят", 90: "девяност",
           2000: "двухтысячн"}
 _ORDINALS = {s.replace("ё", "е") + e: n for n, s in _STEMS.items() for e in ("ого", "его", "ое", "е", "ом", "ем", "ый")}
-_YEAR_WORD = {"год", "года", "году", "г"}
+_YEAR_WORD = {"год", "года", "году", "г", "годов", "годах", "годы"}
+_EDGE = re.compile(r"(начал|кон)(?:о|е|а|у|ец|це|ца|цу)")
 
 
 # --- Разбор ------------------------------------------------------------------------
@@ -88,7 +89,7 @@ def _at(toks: list[str], i: int, today: date) -> tuple[str, int] | None:
     if days:
         return (today - timedelta(days=days)).isoformat(), i + 1
     # «на начало 2018 года», «в конце марта», «на конец года» — первый и последний день
-    edge = re.fullmatch(r"(начал|кон)(?:о|е|а|ец|це|ца)", t)
+    edge = _EDGE.fullmatch(t)
     if edge and i + 1 < len(toks):
         if toks[i + 1] == "года":
             hit = str(today.year), i + 2
@@ -105,18 +106,26 @@ def _at(toks: list[str], i: int, today: date) -> tuple[str, int] | None:
     if t == "прошлом" and toks[i + 1:i + 2] == ["месяце"]:
         return _back(today, 1).isoformat()[:7], i + 2
     n = _number(toks, i)
-    # «неделю назад», «пять лет назад»
+    # «неделю назад», «пять лет назад»; «за неделю», «за последние три месяца»
     cnt, j = (n[0], n[1]) if n else (1, i)
-    if toks[j + 1:j + 2] == ["назад"] and cnt < 1000:
-        unit = toks[j]
+    span = i > 0 and toks[i - 1] == "за"
+    if span and t.startswith("последн") and i + 1 < len(toks):
+        inner = _at(["за", *toks[i + 1:]], 1, today)
+        return (inner[0], inner[1] + i) if inner else None
+    if span and t == "полгода":
+        return _back(today, 6).isoformat(), i + 1
+    if span and t == "сутки":
+        return (today - timedelta(days=1)).isoformat(), i + 1
+    if j < len(toks) and cnt < 1000 and (toks[j + 1:j + 2] == ["назад"] or (span and not _year(toks, i, today))):
+        unit, end = toks[j], j + 1 + (toks[j + 1:j + 2] == ["назад"])
         if unit in ("день", "дня", "дней"):
-            return (today - timedelta(days=cnt)).isoformat(), j + 2
+            return (today - timedelta(days=cnt)).isoformat(), end
         if unit.startswith("недел"):
-            return (today - timedelta(weeks=cnt)).isoformat(), j + 2
+            return (today - timedelta(weeks=cnt)).isoformat(), end
         if unit.startswith("месяц"):
-            return _back(today, cnt).isoformat(), j + 2
+            return _back(today, cnt).isoformat(), end
         if unit in ("год", "года", "лет"):
-            return _back(today, 12 * cnt).isoformat(), j + 2
+            return _back(today, 12 * cnt).isoformat(), end
     m = re.fullmatch(r"(\d{1,2})[./](\d{1,2})[./](\d{4})", t)
     if m:
         return _iso(int(m.group(3)), int(m.group(2)), int(m.group(1)), i + 1)
@@ -148,16 +157,71 @@ def _iso(y: int, m: int, d: int, j: int) -> tuple[str, int] | None:
         return None
 
 
-def extract(text: str, today: date) -> tuple[str | None, str]:
-    """Дата и фраза без неё. Даты нет — (None, фраза как была)."""
+_AND = ("и", "по", "до", "на")
+SPAN = "период"  # предлог у «за неделю», «за последний год»: это срок, а не день
+_PREP = ("в", "во", "на", "за", "от", "с", "со", "до", "по", "к")
+
+
+def _spread(toks: list[str], today: date) -> list[str]:
+    """Общее слово у двух дат — к каждой: «с 18 на 19 год» → «с 18 года на 19
+    года», «на начало 2018 и 2019 годов», «с 1 по 15 марта 2020 года»."""
+    for i in range(len(toks)):
+        a = _number(toks, i)
+        if not a or toks[a[1]:a[1] + 1] == [] or toks[a[1]] not in _AND:
+            continue
+        b = _number(toks, a[1] + 1)
+        if not b or b[1] >= len(toks):
+            continue
+        left, mid, right = toks[:a[1]], toks[a[1]], toks[a[1] + 1:]
+        if toks[b[1]] in _YEAR_WORD:
+            edge = [toks[i - 1]] if i and _EDGE.fullmatch(toks[i - 1]) else []
+            return left + ["года", mid] + edge + right
+        if _month(toks[b[1]]) and a[0] <= 31 and b[0] <= 31:
+            y = _year(toks, b[1] + 1, today)
+            return left + toks[b[1]:y[1] if y else b[1] + 1] + [mid] + right
+    return toks
+
+
+def extract_all(text: str, today: date) -> tuple[list[tuple[str, str]], str]:
+    """Все даты с предлогом перед каждой и фраза без них. Дат нет — фраза как была."""
     keep = re.sub(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", r"\1q\2q\3", text)
     toks = [re.sub(r"^(\d+)q(\d+)q(\d+)$", r"\1.\2.\3", t) for t in normalize(keep).split()]
-    for i in range(len(toks)):
+    # Whisper пишет «на конец года» как «наконец года»
+    toks = [w for i, t in enumerate(toks)
+            for w in (("на", "конец") if t == "наконец" and i + 1 < len(toks)
+                      and (toks[i + 1] in _YEAR_WORD or toks[i + 1].isdigit() or _month(toks[i + 1])) else (t,))]
+    # «в 2018 году, на начало года» → «на начало 2018 года»
+    joined = re.sub(r"\b(?:в )?(\d{4}) (?:году|года|год) (?:на |в )?(начал[оеа]|конец|конце)(?: года)?(?= |$)", r"на \2 \1 года",
+                    " ".join(toks))
+    toks = _spread(joined.split(), today)
+    out, rest, yearless, i = [], [], None, 0
+    while i < len(toks):
         hit = _at(toks, i, today)
-        if hit:
-            start = i - (i > 0 and toks[i - 1] in ("в", "во", "на", "за", "от"))
-            return hit[0], " ".join(toks[:start] + toks[hit[1]:])
-    return None, text
+        if not hit:
+            rest.append(toks[i])
+            i += 1
+            continue
+        prep = rest.pop() if rest and rest[-1] in _PREP else ""
+        d, j = hit
+        if prep == "за" and len(d) == 10 and not any(_month(t) or "." in t for t in toks[i:j]):
+            prep = SPAN
+        # «с 1 января по 1 июня 2020 года»: год назван один раз, но относится к обеим
+        bare = bool(_month(toks[j - 1]))
+        if yearless is not None and not bare and len(d) == 10 and any(_month(t) for t in toks[i:j]):
+            old = out[yearless][0]
+            fixed = _iso(int(d[:4]), int(old[5:7]), int(old[8:10] or 1), 0)
+            if fixed:
+                out[yearless] = (fixed[0][:len(old)], out[yearless][1])
+        yearless = len(out) if bare else None
+        out.append((d, prep))
+        i = j
+    return (out, " ".join(rest)) if out else ([], text)
+
+
+def extract(text: str, today: date) -> tuple[str | None, str]:
+    """Первая дата и фраза без дат. Даты нет — (None, фраза как была)."""
+    found, rest = extract_all(text, today)
+    return (found[0][0] if found else None), rest
 
 
 def valid(s) -> str | None:
@@ -249,3 +313,43 @@ def past_reply(name: str, stood: str, when: str, today: date, price) -> str:
     start = f"в начале {word}" if a[1] == first else day_words(a[1], a[1])  # год уже назван
     end = f"в конце {word}" if last <= today else "сейчас"
     return f"{cap} {name}: {start} {a[0]}, {end} {b[0]}."
+
+
+def _shift(p: float, kind: str) -> str:
+    """«подешевел на семьдесят два процента», «подорожал в четыре раза»; kind — m, f, pl."""
+    from .numbers import plural, with_unit, words
+    tail = {"m": "", "f": "а", "pl": "и"}[kind]
+    if abs(p) < 0.05:
+        return "в цене почти не " + {"m": "изменился", "f": "изменилась", "pl": "изменились"}[kind]
+    verb = ("подорожал" if p > 0 else "подешевел") + tail
+    if p >= 200:
+        return f"{verb} примерно в {with_unit(round(p / 100 + 1), 'раз', 'раза', 'раз')}"
+    whole, tenth = divmod(round(abs(p) * 10), 10)
+    if whole >= 10 or not tenth:
+        return f"{verb} на {with_unit(round(abs(p)), 'процент', 'процента', 'процентов')}"
+    return (f"{verb} на {words(whole, 'f', 'acc') if whole != 0 else 'ноль'} {'целую' if whole == 1 else 'целых'} "
+            f"{words(tenth, 'f', 'acc')} {plural(tenth, 'десятую', 'десятых', 'десятых')} процента")
+
+
+def change_reply(name: str, kind: str, slots: dict, today: date, value, say) -> str:
+    """Изменение между slots["date"] и slots["date_to"] (None — сейчас).
+    value(день, крайний день) → (число, день этой цены) или None; say(число) — словами."""
+    a = date.fromisoformat(slots["date"])
+    b = date.fromisoformat(slots["date_to"]) if slots.get("date_to") else today
+    if a > today or b > today:
+        return "Будущих курсов я не знаю."
+
+    def label(d: date) -> str:
+        return "сейчас" if d == today else day_words(d, today)
+    ends = []
+    for day, last in ((a, b), (b, b)):
+        v = value(day, last)
+        if not v:
+            head = label(day)
+            return f"{head[0].upper()}{head[1:]}: такого курса у меня нет."
+        ends.append(v)
+    (v1, d1), (v2, d2) = ends
+    if d1 == d2:  # торги начались только в последний день
+        return f"{label(a)[0].upper()}{label(a)[1:]}: такого курса у меня нет."
+    text = f"{name} {_shift((v2 / v1 - 1) * 100, kind)}: {label(d1)} — {say(v1)}, {label(d2)} — {say(v2)}."
+    return text[0].upper() + text[1:]

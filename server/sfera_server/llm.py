@@ -7,11 +7,11 @@ LLM только извлекает поля (часы, минуты, город
 
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
 
-from . import dates
+from . import crypto, dates, rates
 from .config import CONFIG
 from .rules import Parsed, day_for
 
@@ -29,7 +29,8 @@ coin_name — название по-русски в именительном п�
 - fiat: курс обычной валюты сейчас или в прошлом, перевод суммы (сам курс не называй). currency_from — код ISO (USD, RUB), \
 currency — в какую валюту, если названа, иначе null, amount — сумма или null.
 Для crypto и fiat date — о какой дате в прошлом вопрос: YYYY-MM-DD, YYYY-MM (месяц) или YYYY (год); о сейчас — null. «Начало 2018 года» — \
-2018-01-01, «конец 2018 года» — 2018-12-31, «как изменился курс за неделю» — дата неделю назад.
+2018-01-01, «конец 2018 года» — 2018-12-31. date_to — вторая дата, если названы две. change — true, если спрашивают, насколько изменился курс \
+(процент считает код): тогда date — с какого дня, date_to — по какой (null — по сегодня).
 - music_play: включить музыку. query — что именно.
 - answer: любой другой вопрос или просьба, в том числе о криптовалютах: прогноз, \
 стоит ли покупать, кто придумал. answer — короткий ответ по-русски, одно-два предложения, \
@@ -67,6 +68,8 @@ SCHEMA = {
         "currency_from": {"type": ["string", "null"]},
         "amount": {"type": ["number", "null"]},
         "date": {"type": ["string", "null"]},
+        "date_to": {"type": ["string", "null"]},
+        "change": {"type": ["boolean", "null"]},
         "query": {"type": ["string", "null"]},
         "text": {"type": ["string", "null"]},
         "answer": {"type": ["string", "null"]},
@@ -189,10 +192,16 @@ def to_parsed(j: dict, now: datetime) -> Parsed:
         when = j.get("when") if j.get("when") in ("now", "today", "tomorrow", "after_tomorrow") else "today"
         return Parsed("weather", {"when": when, "city": (j.get("city") or None)})
     when = dates.valid(j.get("date"))
+    to = dates.valid(j.get("date_to"))
     past = {"date": when} if when else {}
+    if j.get("change") is True:
+        past = rates.change(when or (now.date() - timedelta(days=1)).isoformat(), to, now.date())
+    elif when and to and to != when:
+        past["date_to"] = to
     if intent == "crypto" and (j.get("coin") or "").strip():
-        return Parsed("crypto", {"coin": j["coin"].strip(), "name": j.get("coin_name") or "",
-                                 "currency": (j.get("currency") or "usd").lower(), **past})
+        known = crypto.known(j["coin"])  # как у правил — чтобы «а год назад?» нашло ту же монету
+        which = {"coins": [known]} if known else {"coin": j["coin"].strip(), "name": j.get("coin_name") or ""}
+        return Parsed("crypto", {**which, "currency": (j.get("currency") or "usd").lower(), **past})
     if intent == "fiat" and (j.get("currency_from") or "").strip():
         amount = j.get("amount")
         ok = isinstance(amount, (int, float)) and 0 < amount < 1e12 and amount != 1

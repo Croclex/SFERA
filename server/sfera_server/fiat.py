@@ -227,6 +227,16 @@ def _past(slots: dict, today: date) -> str:
             t = archive(day)
             return t[src] / t[dst] if src in t and dst in t else None
         first, last = dates.bounds(slots["date"])
+        fem = CURRENCIES[src][1] == "f"
+        if slots.get("change"):
+            v = value(min(last, today))
+            k = 1
+            while v and v * k < (0.1 if k == 1 else 1):
+                k *= 10
+            parts.append(dates.change_reply(
+                units(k, src) if k > 1 else CURRENCIES[src][0][0], "pl" if k > 1 else "f" if fem else "m", slots, today,
+                lambda day, _last: (value(day), day) if value(day) else None, lambda v: money(v * k, dst, 4)))
+            continue
         if not n and first <= today:  # «сто рублей», если один — доли цента
             v = value(min(last, today))
             while v and v * (n or 1) < (1 if n else 0.1):
@@ -236,8 +246,9 @@ def _past(slots: dict, today: date) -> str:
             v = value(day)
             return (money(v * (n or 1), dst, 4), day) if v else None
         name = _said(n, src) if n else CURRENCIES[src][0][0]
-        stood = "стоили" if n else "стоила" if CURRENCIES[src][1] == "f" else "стоил"
-        parts.append(dates.past_reply(name, stood, slots["date"], today, price))
+        stood = "стоили" if n else "стоила" if fem else "стоил"
+        for when in filter(None, (slots["date"], slots.get("date_to"))):
+            parts.append(dates.past_reply(name, stood, when, today, price))
     return dates.join(parts, slots["date"], today)
 
 

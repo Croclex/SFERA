@@ -164,7 +164,7 @@ def remember(text: str, parsed: Parsed, reply: str | None) -> None:
     if parsed.intent == "bye":
         DIALOG.clear()
     elif text.strip() and parsed.intent != "none":
-        DIALOG.add(text.strip(), parsed.intent, reply)
+        DIALOG.add(text.strip(), parsed.intent, reply, slots=parsed.slots)
 
 
 _llm_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm")
@@ -228,7 +228,7 @@ def understand(text: str) -> tuple[Parsed, dict]:
         if not clean:
             return Parsed("none", {"reason": "noise"}), timing
         text = clean
-    parsed = rules.parse(text, CONFIG.now())
+    parsed = rules.parse(text, CONFIG.now(), DIALOG.quotes())
     timing["rules"] = int((time.time() - t0) * 1000)
     if parsed is None or parsed.intent == "none":
         from_llm = ask_llm(text, timing)

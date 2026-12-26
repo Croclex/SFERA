@@ -27,7 +27,7 @@ STALE_S = 900  # сервис не ответил (лимит запросов) 
 # id в CoinGecko: (как произнести, тикеры и английские имена, как это слышит Whisper)
 _END = r"(?:а|у|ом|е)?"
 COINS: dict[str, tuple[str, set[str], str]] = {
-    "bitcoin": ("биткоин", {"btc", "xbt"}, rf"бит ?к[оа][ий]н{_END}|битк(?:а|у|ом)|биток"),
+    "bitcoin": ("биткоин", {"btc", "xbt"}, rf"[бв]ит ?к[оа][ий]н{_END}|битк(?:а|у|ом)|биток"),
     "ethereum": ("эфир", {"eth", "ether"}, rf"эфир{_END}|э[фх]ириум{_END}|эфирум{_END}|этериум{_END}"),
     "solana": ("солана", {"sol"}, r"с[оа]лан(?:а|ы|у|ой|е)"),
     "ripple": ("риппл", {"xrp"}, rf"рипп?л{_END}|рипп?ел{_END}|рипп?ль|рипп?ля"),
@@ -110,6 +110,11 @@ def _get(path: str, params: dict) -> dict:
     r = httpx.get(API + path, params=params, timeout=6)
     r.raise_for_status()
     return r.json()
+
+
+def known(coin: str) -> str | None:
+    """Id частой монеты по тикеру или английскому имени — без сети."""
+    return _BY_TICKER.get(coin.strip().lower())
 
 
 def resolve(coin: str) -> str | None:
@@ -197,10 +202,10 @@ def _past(slots: dict, ids: list[str], said: str | None, today: date) -> str:
     for cid in ids:
         symbols = _BINANCE.get(cid) or ([slots["coin"].upper()] if slots.get("coin") and cid not in COINS else [])
 
-        def price(day: date, last: date) -> tuple[str, date] | None:
+        def value(day: date, last: date) -> tuple[float, date] | None:
             if day == today:
                 got = prices([cid], cur).get(cid)
-                return (money(got[0], cur), day) if got else None
+                return (got[0], day) if got else None
             hit = past_usd(cid, symbols, day, last, today)
             if not hit:
                 return None
@@ -210,9 +215,19 @@ def _past(slots: dict, ids: list[str], said: str | None, today: date) -> str:
                 if "usd" not in t or cur not in t:
                     return None
                 v *= t["usd"] / t[cur]
-            return money(v, cur).replace(" дают ", " давали "), at
+            return v, at
+
+        def price(day: date, last: date) -> tuple[str, date] | None:
+            hit = value(day, last)
+            return (hit[0] and money(hit[0], cur).replace(" дают ", " давали " if day < today else " дают "), hit[1]) \
+                if hit else None
         name = COINS[cid][0] if cid in COINS else said or "эта монета"
-        parts.append(dates.past_reply(name, "стоила" if name.endswith("а") else "стоил", slots["date"], today, price))
+        her = name.endswith("а")
+        if slots.get("change"):
+            parts.append(dates.change_reply(name, "f" if her else "m", slots, today, value, lambda v: money(v, cur)))
+            continue
+        for when in filter(None, (slots["date"], slots.get("date_to"))):
+            parts.append(dates.past_reply(name, "стоила" if her else "стоил", when, today, price))
     return dates.join(parts, slots["date"], today)
 
 
