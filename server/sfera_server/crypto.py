@@ -3,14 +3,19 @@
 Частые монеты узнаёт правило (find) — без LLM. Любую другую называет LLM:
 тикер и русское имя, а монету по тикеру находит поиск CoinGecko. Цена всегда
 берётся из сети, а не из памяти модели.
+
+Цена на прошлую дату: последний год — CoinGecko, раньше — дневные свечи
+Binance (биткоин с августа 2017), не доллары — через архив ЦБ.
 """
 
 import re
 import threading
 import time
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
+from . import dates, fiat
 from . import money as _money
 from .money import round_sig
 from .numbers import normalize, with_unit
@@ -71,24 +76,34 @@ _FILLER = set("какой какая какие каков какова курс
 _lock = threading.Lock()
 _prices: dict[tuple[str, str], tuple[float, float, float]] = {}  # (id, валюта) → (когда, цена, % за сутки)
 _found: dict[str, str | None] = {}
+_past_usd: dict[tuple[str, date], tuple[float, date] | None] = {}
+CANDLES = "https://api.binance.com/api/v3/klines"
+GECKO_DAYS = 360  # без ключа CoinGecko отдаёт историю за 365 дней
+# Тикеры Binance; у монет, сменивших имя, — по порядку
+_BINANCE = {"bitcoin": ["BTC"], "ethereum": ["ETH"], "solana": ["SOL"], "ripple": ["XRP"], "binancecoin": ["BNB"],
+            "dogecoin": ["DOGE"], "the-open-network": ["TON"], "tron": ["TRX"], "usd-coin": ["USDC"],
+            "litecoin": ["LTC"], "cardano": ["ADA"], "monero": ["XMR"], "polkadot": ["DOT"], "shiba-inu": ["SHIB"],
+            "avalanche-2": ["AVAX"], "chainlink": ["LINK"], "stellar": ["XLM"], "bitcoin-cash": ["BCH"],
+            "polygon-ecosystem-token": ["POL", "MATIC"], "pepe": ["PEPE"], "notcoin": ["NOT"],
+            "hyperliquid": ["HYPE"], "near": ["NEAR"], "sui": ["SUI"], "zcash": ["ZEC"], "tether": []}
 
 
-def find(text: str) -> dict | None:
+def find(text: str, when: str | None = None) -> dict | None:
     """Слоты намерения crypto, если вся фраза — вопрос о курсе знакомых монет."""
     t = normalize(text).replace("-", " ")
     ids = [_IDS[int(m.lastgroup[1:])] for m in _COIN_RE.finditer(t)]
     rest = _COIN_RE.sub(" ", t)
     cur = _CUR_RE.search(rest)
     rest = _CUR_RE.sub(" ", rest).split()
-    if any(w not in _FILLER for w in rest):
+    if any(w not in _FILLER and not (when and w in fiat.PAST) for w in rest):
         return None
     if not ids:
         if not any(w.startswith("крипт") for w in rest) or {"монета", "монеты", "монету"} & set(rest):
             return None
         ids = ["bitcoin", "ethereum"]
-    elif not rest and not cur and "bitcoin" not in ids:
+    elif not rest and not cur and not when and "bitcoin" not in ids:
         return None  # одно слово «эфир» — ещё не вопрос о курсе
-    return {"coins": list(dict.fromkeys(ids)), "currency": cur.lastgroup if cur else "usd"}
+    return {"coins": list(dict.fromkeys(ids)), "currency": cur.lastgroup if cur else "usd", **({"date": when} if when else {})}
 
 
 def _get(path: str, params: dict) -> dict:
@@ -138,6 +153,69 @@ def prices(ids: list[str], cur: str) -> dict[str, tuple[float, float]]:
     return {i: v[1:] for i, v in have.items() if now - v[0] <= STALE_S}
 
 
+def _candle(symbol: str, day: date, last: date) -> tuple[float, date] | None:
+    """Цена закрытия дня; монеты ещё не было — первого дня торгов не позже last."""
+    ms = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
+    r = httpx.get(CANDLES, params={"symbol": symbol + "USDT", "interval": "1d", "startTime": ms, "limit": 1}, timeout=6)
+    if r.status_code == 400:  # нет такой пары
+        return None
+    r.raise_for_status()
+    if not r.json():
+        return None
+    row = r.json()[0]
+    at = datetime.fromtimestamp(row[0] / 1000, timezone.utc).date()
+    return (float(row[4]), at) if at <= last else None
+
+
+def past_usd(cid: str, symbols: list[str], day: date, last: date, today: date) -> tuple[float, date] | None:
+    """Цена в долларах в этот день (или в первый день торгов не позже last)."""
+    key = (cid, day)
+    with _lock:
+        if key in _past_usd:
+            return _past_usd[key]
+    hit, failed = None, None
+    if today - day <= timedelta(days=GECKO_DAYS):
+        try:
+            j = _get(f"/coins/{cid}/history", {"date": day.strftime("%d-%m-%Y"), "localization": "false"})
+            v = j.get("market_data", {}).get("current_price", {}).get("usd")
+            hit = (float(v), day) if v else None
+        except (httpx.HTTPError, ValueError) as e:  # лимит запросов — спросим Binance
+            failed = e
+    for s in symbols:
+        hit = hit or _candle(s, day, last)
+    if not hit and failed:
+        raise failed
+    if hit and hit[1] == day:
+        with _lock:
+            _past_usd[key] = hit
+    return hit
+
+
+def _past(slots: dict, ids: list[str], said: str | None, today: date) -> str:
+    cur = slots.get("currency") if slots.get("currency") in CURRENCIES else "usd"
+    parts = []
+    for cid in ids:
+        symbols = _BINANCE.get(cid) or ([slots["coin"].upper()] if slots.get("coin") and cid not in COINS else [])
+
+        def price(day: date, last: date) -> tuple[str, date] | None:
+            if day == today:
+                got = prices([cid], cur).get(cid)
+                return (money(got[0], cur), day) if got else None
+            hit = past_usd(cid, symbols, day, last, today)
+            if not hit:
+                return None
+            v, at = hit
+            if cur != "usd":
+                t = fiat.archive(at)
+                if "usd" not in t or cur not in t:
+                    return None
+                v *= t["usd"] / t[cur]
+            return money(v, cur).replace(" дают ", " давали "), at
+        name = COINS[cid][0] if cid in COINS else said or "эта монета"
+        parts.append(dates.past_reply(name, "стоила" if name.endswith("а") else "стоил", slots["date"], today, price))
+    return dates.join(parts, slots["date"], today)
+
+
 def money(v: float, cur: str) -> str:
     """Цена словами; у монет дешевле цента — сколько их дают за единицу валюты."""
     if v < 0.00995:
@@ -156,10 +234,12 @@ def _spoken(name: str | None) -> str | None:
     return name if re.fullmatch(r"[а-яё][а-яё \-]*", name) else None
 
 
-def reply(slots: dict) -> str:
+def reply(slots: dict, today: date | None = None) -> str:
     cur = slots.get("currency") if slots.get("currency") in CURRENCIES else "usd"
     said = _spoken(slots.get("name"))
     ids = slots.get("coins") or [resolve(slots.get("coin") or "")]
+    if all(ids) and slots.get("date") and today and slots["date"] != today.isoformat():
+        return _past(slots, ids, said, today)
     got = prices(ids, cur) if all(ids) else {}
     if not got:
         return f"Не нашла криптовалюту {said}." if said else "Не нашла такую криптовалюту."

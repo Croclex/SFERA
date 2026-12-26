@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from .llm import SCHEMA, SYSTEM
+from .llm import SCHEMA, system
 
 API = "https://generativelanguage.googleapis.com/v1beta"
 # Модели, которые не годятся для текстового ответа в JSON
@@ -104,7 +104,7 @@ class Gemini:
         if think:
             gen["thinkingConfig"] = think
         return {
-            "systemInstruction": {"parts": [{"text": SYSTEM}]},
+            "systemInstruction": {"parts": [{"text": system()}]},
             "contents": [*_history(history), {"role": "user", "parts": [{"text": text}]}],
             "generationConfig": gen,
         }

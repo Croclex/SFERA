@@ -8,7 +8,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from . import crypto, fiat
+from . import crypto, dates, fiat
 from .numbers import ORDINAL_GEN, tokens_with_numbers
 
 
@@ -267,11 +267,13 @@ def parse(text: str, now: datetime) -> Parsed | None:
         return Parsed("weather", {"when": _weather_when(toks), "city": _city(toks)})
 
     # «Какой курс биткоина», «сколько стоит эфир в рублях»
-    coins = crypto.find(text)
+    # и то же на прошлую дату: «сколько стоил доллар год назад»
+    when, rest = dates.extract(fiat.spell_signs(text), now.date())
+    coins = crypto.find(rest, when)
     if coins:
         return Parsed("crypto", coins)
     # «Курс доллара», «сто долларов в рублях»
-    rate = fiat.find(text)
+    rate = fiat.find(rest, when)
     if rate:
         return Parsed("fiat", rate)
 

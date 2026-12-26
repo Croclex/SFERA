@@ -11,6 +11,8 @@ from datetime import datetime
 
 import httpx
 
+from . import dates
+from .config import CONFIG
 from .rules import Parsed, day_for
 
 SYSTEM = """Ты — голосовой ассистент умной колонки «Сфера». Пользователь сказал фразу (распознанную \
@@ -22,19 +24,29 @@ delay_seconds вместо hour/minute. «утра/дня/вечера/ночи�
 - timer_set: таймер. seconds — длительность.
 - reminder_set: напоминание. text — о чём напомнить, hour/minute или delay_seconds.
 - weather: погода. city — город в именительном падеже или null; when: now, today, tomorrow, after_tomorrow.
-- crypto: только вопрос, сколько криптовалюта стоит сейчас. coin — тикер латиницей (BTC, ETH, PEPE), \
+- crypto: только вопрос, сколько криптовалюта стоит сейчас или стоила в прошлом. coin — тикер латиницей (BTC, ETH, PEPE), \
 coin_name — название по-русски в именительном падеже, currency — usd, eur, rub, gel, uah или try, по умолчанию usd.
-- fiat: курс обычной валюты сейчас или перевод суммы (сам курс не называй). currency_from — код ISO (USD, RUB), \
+- fiat: курс обычной валюты сейчас или в прошлом, перевод суммы (сам курс не называй). currency_from — код ISO (USD, RUB), \
 currency — в какую валюту, если названа, иначе null, amount — сумма или null.
+Для crypto и fiat date — о какой дате в прошлом вопрос: YYYY-MM-DD, YYYY-MM (месяц) или YYYY (год); о сейчас — null. «Начало 2018 года» — \
+2018-01-01, «конец 2018 года» — 2018-12-31, «как изменился курс за неделю» — дата неделю назад.
 - music_play: включить музыку. query — что именно.
-- answer: любой другой вопрос или просьба, в том числе о криптовалютах: цена в прошлые годы, прогноз, \
+- answer: любой другой вопрос или просьба, в том числе о криптовалютах: прогноз, \
 стоит ли покупать, кто придумал. answer — короткий ответ по-русски, одно-два предложения, \
-без цифр (числа словами), без латиницы, без списков и разметки.
+без цифр (числа словами), без латиницы, без списков и разметки. Цены и курсы, их изменения и \
+сегодняшние новости по памяти не называй: честно скажи, что не знаешь.
 - none: фраза бессмысленна или обрывается.
 
 Поле day: today, tomorrow или after_tomorrow, только если день назван явно, иначе null.
 
 Если перед фразой есть прошлые реплики разговора, учитывай их: «ему», «там», «а завтра?», «а сколько ему было лет» относятся к тому, о чём говорили раньше."""
+
+
+def system(now: datetime | None = None) -> str:
+    """Промпт с сегодняшней датой: без неё «в прошлую пятницу» не посчитать.
+    Дата в конце — начало промпта остаётся в кэше локальной модели."""
+    return f"{SYSTEM}\n\nСегодня {(now or CONFIG.now()):%Y-%m-%d}."
+
 
 SCHEMA = {
     "type": "object",
@@ -54,6 +66,7 @@ SCHEMA = {
         "currency": {"type": ["string", "null"]},
         "currency_from": {"type": ["string", "null"]},
         "amount": {"type": ["number", "null"]},
+        "date": {"type": ["string", "null"]},
         "query": {"type": ["string", "null"]},
         "text": {"type": ["string", "null"]},
         "answer": {"type": ["string", "null"]},
@@ -133,7 +146,7 @@ class Llm:
                 # Контекст 4096 токенов: промпт и ответ занимают меньше тысячи,
                 # а по умолчанию Ollama берёт 32768 — лишние гигабайты памяти
                 "options": {"temperature": 0, "num_ctx": 4096},
-                "messages": [{"role": "system", "content": SYSTEM}, *(history or []),
+                "messages": [{"role": "system", "content": system()}, *(history or []),
                              {"role": "user", "content": text}],
             })
             r.raise_for_status()
@@ -175,15 +188,17 @@ def to_parsed(j: dict, now: datetime) -> Parsed:
     if intent == "weather":
         when = j.get("when") if j.get("when") in ("now", "today", "tomorrow", "after_tomorrow") else "today"
         return Parsed("weather", {"when": when, "city": (j.get("city") or None)})
+    when = dates.valid(j.get("date"))
+    past = {"date": when} if when else {}
     if intent == "crypto" and (j.get("coin") or "").strip():
         return Parsed("crypto", {"coin": j["coin"].strip(), "name": j.get("coin_name") or "",
-                                 "currency": (j.get("currency") or "usd").lower()})
+                                 "currency": (j.get("currency") or "usd").lower(), **past})
     if intent == "fiat" and (j.get("currency_from") or "").strip():
         amount = j.get("amount")
         ok = isinstance(amount, (int, float)) and 0 < amount < 1e12 and amount != 1
         return Parsed("fiat", {"from": [j["currency_from"].strip().lower()],
                                "to": (j.get("currency") or "").strip().lower() or None,
-                               "amount": round(amount, 1) or None if ok else None})
+                               "amount": round(amount, 1) or None if ok else None, **past})
     if intent == "music_play":
         return Parsed("music_play", {"query": j.get("query") or ""})
     if intent == "answer" and (j.get("answer") or "").strip():
