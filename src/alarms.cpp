@@ -187,6 +187,9 @@ void Alarms::update(uint32_t nowMs) {
 
   // Звонок
   if (s_ring == Ring::None) return;
+  // Своё «сейчас»: звонок мог начаться строкой выше, уже после начала loop(), и
+  // разность с nowMs ушла бы в минус — «звонит уже 5 минут»
+  nowMs = millis();
   if (nowMs - s_ringStart >= ALARM_RING_MAX_MS) {
     Console::printf("[ALARM] звонок без ответа %d мин — выключаю\n", ALARM_RING_MAX_MS / 60000);
     stopRinging();
