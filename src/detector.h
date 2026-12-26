@@ -39,6 +39,10 @@ void dropCaptures();
 bool toggleDebug();
 void setDebug(bool on);
 
+// Команды из окон, начавшихся раньше этой позиции AudioIn, не считать
+// событиями: в них писк звонка. Wake word проходит — звонок им прерывают
+void ignoreCommandsBefore(uint32_t pos);
+
 // Подать событие вручную (тестовый режим / отладка без модели)
 void inject(const char *label);
 

@@ -26,9 +26,12 @@ void print();
 
 // Звонок (будильник или таймер)
 bool ringing();
+bool ringingTimer();  // звенит именно таймер
+bool held();          // звонок приостановлен wake word
 void hold();         // wake word во время звонка: замолчать и ждать «стоп»/«отложи»
+void resume();       // снова звенеть после hold()
 void stopRinging();
-bool snooze();       // отложить звонящий будильник на ALARM_SNOOZE_MIN
+bool snooze();       // отложить звонок: будильник на ALARM_SNOOZE_MIN, таймер на TIMER_SNOOZE_MIN
 
 // Таймер (один)
 void startTimer(uint32_t seconds);

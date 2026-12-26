@@ -38,6 +38,9 @@ uint32_t s_decidedGen = 0;
 // Начать запись следующей фразы, как только освободится связь с сервером
 // (отброшенная фраза ещё доделывает свой запрос)
 bool s_wantPhrase = false;
+// Звонок остановлен wake word, но последнюю фразу не поняли: если человек
+// замолчит, звонить дальше, а не считать, что он проснулся
+bool s_ringUnsure = false;
 
 void enterListening(uint32_t now, uint32_t extraMs = 0) {
   s_state = State::Listening;
@@ -74,6 +77,7 @@ void runCommand(const Command *cmd, const DetectionEvent &ev) {
   // Локальная команда важнее фразы для сервера: та же речь уже понята
   if (phraseActive()) Backend::cancel();
   s_phraseGen = 0;
+  s_ringUnsure = false;
 
   // Любая распознанная после wake word команда — короткая белая вспышка
   const uint32_t flashMs = Led::flash();
@@ -241,6 +245,7 @@ void handle(const DetectionEvent &ev, uint32_t now) {
     Console::printf("[ASR] wake word во время звонка → пауза, жду «стоп» или «отложи»\n");
     if (phraseActive()) Backend::cancel();
     Alarms::hold();
+    s_ringUnsure = false;
     AudioOut::stop();
     AudioOut::playWake();
     enterListening(now);
@@ -354,8 +359,14 @@ bool apply(const Backend::Result &r) {
     return true;
   }
   if (!strcmp(i, "alarm_snooze")) {
+    // Ответ сервера — про будильник («разбужу через десять минут»)
+    const bool timer = Alarms::ringingTimer();
     if (!Alarms::snooze()) {
       Voice::say("no_alarm_ringing");
+      return false;
+    }
+    if (timer) {
+      if (!Backend::say("Таймер ещё на пять минут.")) AudioOut::playOk();
       return false;
     }
     return true;
@@ -416,6 +427,7 @@ void handleResult(Backend::Result &r, uint32_t now) {
     return;
   }
   if (mine) s_phraseGen = 0;
+  if (mine) s_ringUnsure = r.ok ? !strcmp(r.intent, "none") : !r.silence;
 
   if (!r.ok) {
     Backend::freeAudio(r);
@@ -535,6 +547,21 @@ void Assistant::update(uint32_t now) {
   if (s_state == State::Listening) decidePhrase();
   if (s_state == State::Listening && s_wantPhrase && !Backend::busy()) startPhrase();
 
+  // Звонок начался посреди разговора или продолжается после команды: разговор
+  // закончить, иначе колонка записывала бы свой писк, а через 5 с молчания
+  // выключила бы звонок. «Стоп» и «Отложи» работают и без wake word. Уже
+  // сказанную фразу и ответ на неё — дождаться
+  if (s_state == State::Listening && Alarms::ringing() && !Alarms::held()) {
+    const Backend::PhraseState st = Backend::phrase().state;
+    const bool said = phraseActive() && (st == Backend::PhraseState::Recorded || st == Backend::PhraseState::Sent);
+    if (!said) {
+      if (phraseActive()) Backend::cancel();
+      Console::printf("[ASR] звонок → жду «стоп» или «отложи»\n");
+      enterWaitWake();
+      return;
+    }
+  }
+
   // Пока пишется фраза или сервер думает, окно не закрываем
   if (s_state == State::Listening && phraseActive()) {
     s_deadline = max<int32_t>(s_deadline - now, LISTEN_GRACE_MS) + now;
@@ -542,9 +569,13 @@ void Assistant::update(uint32_t now) {
   }
   if (s_state == State::Listening && (int32_t)(now - s_deadline) >= 0) {
     Console::printf("[ASR] %d с без команд → жду wake word\n", LISTEN_WINDOW_MS / 1000);
-    // Разбудили во время звонка и ничего не сказали — человек проснулся
-    Alarms::stopRinging();
-    AudioOut::playTimeout();
+    if (Alarms::held() && s_ringUnsure) {
+      Alarms::resume();
+    } else {
+      // Разбудили во время звонка и ничего не сказали — человек проснулся
+      Alarms::stopRinging();
+      AudioOut::playTimeout();
+    }
     enterWaitWake();
   }
 }

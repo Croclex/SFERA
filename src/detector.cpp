@@ -57,6 +57,8 @@ bool isIgnored(const char *label) {
 }
 
 // --- Запись звука срабатываний (для сбора ложных срабатываний) ---------------
+std::atomic<uint32_t> s_ignoreBefore{0};  // 0 — писка звонка не было
+
 struct Capture {
   int16_t *pcm;  // окно модели, EI_CLASSIFIER_RAW_SAMPLE_COUNT сэмплов
   char label[32];
@@ -178,6 +180,20 @@ void detectorTask(void *) {
       Console::printf("[EI] '%s' %.2f — жду подтверждения на следующем шаге\n", label, conf);
     }
 
+    // Писк звонка в окне: команду не засчитываем и паузу после неё не
+    // начинаем, иначе настоящее «Стоп» следом было бы отброшено
+    uint32_t ignore = s_ignoreBefore.load();
+    bool ringInWindow = false;
+    if (ignore) {
+      ringInWindow = (int32_t)(cursor - EI_CLASSIFIER_RAW_SAMPLE_COUNT - ignore) < 0;
+      if (!ringInWindow) s_ignoreBefore.compare_exchange_strong(ignore, 0);
+    }
+    if (ringInWindow && !isWake && conf >= threshold && !isIgnored(label)) {
+      Console::printf("[EI] '%s' %.2f пропущено: в окне писк звонка\n", label, conf);
+      s_processedPos = cursor;
+      continue;
+    }
+
     if (conf >= threshold && !isIgnored(label) && streak[best] >= need) {
       // Пауза своя для каждой метки: хвост фразы в окне не должен срабатывать
       // повторно, даже если между ними была другая метка (wake → команда → wake)
@@ -198,6 +214,8 @@ void detectorTask(void *) {
   }
 }
 }  // namespace
+
+void Detector::ignoreCommandsBefore(uint32_t pos) { s_ignoreBefore = pos ? pos : 1; }
 
 void Detector::dropCaptures() {
   xSemaphoreTake(s_captureMutex, portMAX_DELAY);
@@ -343,6 +361,7 @@ void Detector::classifyClip(const int16_t *, size_t) { Console::printf("#CLS ERR
 void Detector::dumpCaptures(bool) { Console::printf("#TRGEND\n"); }
 
 void Detector::dropCaptures() {}
+void Detector::ignoreCommandsBefore(uint32_t) {}
 
 #endif
 

@@ -2,8 +2,10 @@
 
 #include <ArduinoJson.h>
 
+#include "audio_in.h"
 #include "audio_out.h"
 #include "config.h"
+#include "detector.h"
 #include "led.h"
 #include "log.h"
 #include "server_link.h"
@@ -152,6 +154,10 @@ void Alarms::update(uint32_t nowMs) {
     stopRinging();
     return;
   }
+  // Пока слышен писк, команды модели — её же ошибки на нём
+  if (!s_held && AudioOut::isBusy()) {
+    Detector::ignoreCommandsBefore(AudioIn::position() + RING_TAIL_MS * AUDIO_SAMPLE_RATE / 1000);
+  }
   if (!s_held && (int32_t)(nowMs - s_nextPattern) >= 0 && !AudioOut::isBusy()) {
     playPattern();
     s_nextPattern = nowMs + ALARM_PERIOD_MS;
@@ -272,6 +278,15 @@ void Alarms::print() {
 }
 
 bool Alarms::ringing() { return s_ring != Ring::None; }
+bool Alarms::ringingTimer() { return s_ring == Ring::Timer; }
+bool Alarms::held() { return s_ring != Ring::None && s_held; }
+
+void Alarms::resume() {
+  if (!held()) return;
+  s_held = false;
+  s_nextPattern = millis();
+  Console::printf("[ALARM] звоню дальше\n");
+}
 
 void Alarms::hold() {
   if (s_ring == Ring::None) return;
@@ -288,6 +303,11 @@ void Alarms::stopRinging() {
 }
 
 bool Alarms::snooze() {
+  if (s_ring == Ring::Timer) {
+    stopRinging();
+    startTimer(TIMER_SNOOZE_MIN * 60);
+    return true;
+  }
   if (s_ring != Ring::Alarm) return false;
   const String note = s_ringNote;
   stopRinging();
