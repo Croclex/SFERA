@@ -94,7 +94,7 @@
 #define EI_CLASSIFIER_PROJECT_ID                 1160393
 #define EI_CLASSIFIER_PROJECT_OWNER              "LexDandi"
 #define EI_CLASSIFIER_PROJECT_NAME               "LexDandi-project-1"
-#define EI_CLASSIFIER_PROJECT_DEPLOY_VERSION     17
+#define EI_CLASSIFIER_PROJECT_DEPLOY_VERSION     19
 // How many values the ML model expects, i.e. what the preprocessing (DSP) block outputs.
 #define EI_CLASSIFIER_NN_INPUT_FRAME_SIZE        1287
 // Sample frames per inference (window size * frequency). For images: width * height.
