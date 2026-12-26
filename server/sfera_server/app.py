@@ -250,12 +250,15 @@ def understand(text: str) -> tuple[Parsed, dict]:
         timing["rules"] = int((time.time() - t0) * 1000)
         return parsed, timing
     parsed = rules.parse(text, CONFIG.now(), DIALOG.quotes(), DIALOG.aside)
+    ack = parsed is not None and parsed.slots.get("reason") == "ack"
+    if ack and not pending and DIALOG.last_reply().rstrip().endswith("?"):
+        ack, parsed = False, None  # «Рассказать ещё?» — «Хорошо»: это ответ для LLM
     if parsed and parsed.intent == "repeat":
         parsed.slots["answer"] = DIALOG.last_reply()
     timing["rules"] = int((time.time() - t0) * 1000)
     # «Поставь будильник» — спросить время можно и без LLM
     short = parsed is not None and clarify.missing(parsed) is not None and len(text.split()) <= 3
-    if (parsed is None or parsed.intent == "none") and not short:
+    if (parsed is None or parsed.intent == "none") and not short and not ack:
         from_llm = ask_llm(text, timing)
         # переспрос правил («на какое время?») точнее, чем «не поняла» от LLM
         if from_llm and (from_llm.intent != "none" or parsed is None):

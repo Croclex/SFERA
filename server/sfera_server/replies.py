@@ -155,7 +155,7 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
         return "Когда напомнить?"
     if reason.startswith("timer"):
         return "На сколько поставить таймер?"
-    if reason == "empty":
+    if reason in ("empty", "ack"):  # «Окей» — просто слушаем дальше
         return None
     if reason == "noise":
         return "Не расслышала из-за шума. Скажите погромче или ближе ко мне."

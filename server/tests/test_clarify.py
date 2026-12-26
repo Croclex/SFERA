@@ -173,3 +173,24 @@ def test_in_minutes_keeps_seconds():  # живой лог: «через две �
     assert "second" not in clarify.answer(p, "В семь вечера", now).slots
     late = clarify.answer(p, "Через две минуты", datetime(2026, 12, 26, 23, 59, 30)).slots
     assert (late["hour"], late["minute"], late["second"], late["day"]) == (0, 1, 30, "tomorrow")
+
+
+@pytest.mark.parametrize("text", ["Окей.", "Ок", "OK", "Хорошо", "Ну ладно", "Всё понятно", "Ага, ясно", "Окей, Сфера"])
+def test_ack_is_silent(say, text):  # живой лог: «Окей» после ответа → «Не поняла»
+    say("Который час?")
+    assert say(text)[:2] == ("none", None)
+    assert say.llm.asked == []
+    # Колонка ждёт ответа на свой вопрос — и продолжает ждать
+    assert talk(say, "Поставь напоминание", text)[1] is None
+    assert talk(say, "Через две минуты", text)[1] is None
+    assert say("Выключить плиту")[2]["text"] == "выключить плиту"
+
+
+def test_ack_does_not_swallow_phrases(say, monkeypatch):
+    assert say("Хорошо, а кто такой Эйнштейн?")[1] == "Из нейросети."
+    assert say("Не понятно")[1].startswith("Не поняла")
+    assert say("Окей, который час?")[0] == "time"
+    assert say("Хорошо, спасибо")[0] == "bye"
+    # LLM сама спросила — «Хорошо» ей и отвечает
+    monkeypatch.setattr(say.llm, "parse", lambda *a, **k: Parsed("answer", {"answer": "Рассказать ещё?"}))
+    assert talk(say, "Кто такой Эйнштейн?", "Хорошо")[0] == "answer"
