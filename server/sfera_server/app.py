@@ -160,10 +160,10 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt:
 
 def remember(text: str, parsed: Parsed, reply: str | None) -> None:
     """Память разговора: фразы пользователя и ответы — для следующего вопроса
-    к LLM. Прощание её стирает; непонятое («не поняла») не запоминается."""
-    if parsed.intent == "bye":
-        DIALOG.clear()
-    elif text.strip() and parsed.intent != "none":
+    к LLM. Прощание и непонятое («не поняла») не запоминаются."""
+    if parsed.intent == "repeat":
+        DIALOG.touch()
+    elif text.strip() and parsed.intent not in ("none", "bye"):
         DIALOG.add(text.strip(), parsed.intent, reply, slots=parsed.slots)
 
 
@@ -228,7 +228,9 @@ def understand(text: str) -> tuple[Parsed, dict]:
         if not clean:
             return Parsed("none", {"reason": "noise"}), timing
         text = clean
-    parsed = rules.parse(text, CONFIG.now(), DIALOG.quotes())
+    parsed = rules.parse(text, CONFIG.now(), DIALOG.quotes(), DIALOG.aside)
+    if parsed and parsed.intent == "repeat":
+        parsed.slots["answer"] = DIALOG.last_reply()
     timing["rules"] = int((time.time() - t0) * 1000)
     if parsed is None or parsed.intent == "none":
         from_llm = ask_llm(text, timing)
@@ -368,10 +370,9 @@ def say(request: Request, body: dict = Body(...)):
 
 @app.post("/v1/dialog/end")
 def dialog_end() -> dict:
-    """«Отбой», который узнала сама плата: фраза до сервера не дошла, а память
-    разговора для LLM нужно стереть так же, как при «отбое» через сервер."""
-    DIALOG.clear()
-    print("[SFERA] конец разговора на колонке → память разговора стёрта", flush=True)
+    """«Отбой», который узнала сама плата (фраза до сервера не дошла). Память
+    разговора не стирается: она забудется сама после паузы."""
+    print("[SFERA] конец разговора на колонке", flush=True)
     return {"ok": True}
 
 

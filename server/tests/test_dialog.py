@@ -103,15 +103,23 @@ def test_rules_answers_are_remembered_too(client):
     assert client.llm.histories[-1][0] == "который час"
 
 
-def test_bye_clears_memory(client):
+def test_bye_keeps_memory(client):
+    """«Отбой» заканчивает разговор, но не стирает его: узнал сервер или плата."""
     client.post("/v1/text", json={"text": "кто такой Альберт Эйнштейн"})
     client.post("/v1/text", json={"text": "всё, спасибо"})  # bye
-    client.post("/v1/text", json={"text": "сколько ему было лет"})
-    assert client.llm.histories[-1] == []
-
-
-def test_dialog_end_from_board_clears_memory(client):
-    client.post("/v1/text", json={"text": "кто такой Альберт Эйнштейн"})
     assert client.post("/v1/dialog/end", json={}).json() == {"ok": True}  # «Отбой» узнала плата
     client.post("/v1/text", json={"text": "сколько ему было лет"})
-    assert client.llm.histories[-1] == []
+    assert client.llm.histories[-1][0] == "кто такой Альберт Эйнштейн" and len(client.llm.histories[-1]) == 2
+
+
+def test_repeat_says_last_reply(client):
+    def say(text):
+        r = client.post("/v1/text", json={"text": text}).json()
+        return r["intent"], r["reply"]
+    assert say("Повтори") == ("repeat", "Пока нечего повторять.")
+    first = say("кто такой Альберт Эйнштейн")[1]
+    for text in ("Повтори", "Повтори последнее о чём мы с тобой говорили.", "Что ты сказала?", "Повтори ещё раз, пожалуйста",
+                 "Точный цифр на зои?"):
+        assert say(text) == ("repeat", first)
+    assert len(client.llm.histories) == 1  # LLM не спрашивали
+    assert say("Повтори, кто такой Эйнштейн")[0] == "answer"

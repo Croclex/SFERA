@@ -71,7 +71,7 @@ class Talk:
         self.d = Dialog()
 
     def __call__(self, text):
-        p = rules.parse(text, NOW, self.d.quotes())
+        p = rules.parse(text, NOW, self.d.quotes(), self.d.aside)
         reply = replies.build(p, NOW, "Б") if p else None
         if p and p.intent != "none":
             self.d.add(text, p.intent, reply, slots=p.slots)
@@ -106,15 +106,58 @@ def test_follow_ups():
         "долларов, сейчас — сорок девять тысяч сто долларов.")
     assert t("А вчера?") == "Вчера биткоин стоил пятьдесят тысяч долларов."
     t("Поставь таймер на пять минут")
-    assert t("А как изменилась цена?") is None  # разговор ушёл на другое
+    assert t("А позавчера?") is not None  # таймер — не смена темы
+    t.d.add("какая погода", "weather", "Ясно.")
+    assert t("А как изменилась цена?") is None  # а погода — смена
+
+
+def test_free_question_between():
+    t = Talk()
+    t("Сколько стоил биткоин на начало 2018 года?")
+    t("Сколько стоил биткоин на начало 2019 года?")
+    t.d.add("кто такой эйнштейн", "answer", "Физик.")
+    assert t("А в 1905 году?") is None and t("А вчера?") is None  # возможно, уже об Эйнштейне
+    assert t("А как изменилась цена?") == DOWN
+
+
+@pytest.mark.parametrize("talk, slots", [
+    # После сравнения — следующее сравнение
+    (["Сколько стоил биткоин в 2018 и 2019 годах и как изменила сцена?", "А годом позже."], (B, "2020-01-01", True)),
+    (["Сколько стоил биткоин в 2018 и 2019 годах и как изменила сцена?", "О годом позднее."], (B, "2020-01-01", True)),
+    (["Как изменился биткоин с 2018 по 2019 год?", "А годом раньше?"], ("2017-01-01", A, True)),
+    (["Сколько стоил биткоин на начало 2018 года?", "А через месяц?"], ("2018-02-01", None, None)),
+    (["Сколько стоил биткоин на начало 2018 года?", "А через год?", "А ещё через два года?"], ("2021-01-01", None, None)),
+    (["Сколько стоил биткоин на начало 2018 года?", "А как изменилась цена через год?"], (A, B, True)),
+    (["Сколько стоил биткоин в 2018 году?", "А двумя годами позже?"], ("2020", None, None)),
+    (["Какой курс биткоина?", "А неделей раньше?"], ("2026-12-19", None, None)),
+    (["Какой курс биткоина?", "А через год?"], ("2027-12-26", None, None)),
+    (["Как изменился биткоин за год?", "Напомни, как изменилось."], ("2025-12-26", None, True)),
+    (["Сколько стоил биткоин на начало 2018 года?",
+      "Как он стоял в начале 19-го, в конце 19-го? И как изменил сцена?"], (B, "2019-12-31", True)),
+    (["Сколько стоил биткоин на начало 2018 года?", "А в начале девятнадцатого?"], (B, None, None)),
+    (["Сколько стоил биткоин в 2018 году?", "А в 19-м?"], ("2019", None, None)),
+    (["Сколько стоил биткоин 5 марта?", "Точные цифры назови"], ("2026-03-05", None, None)),
+])
+def test_shift_from_last_date(monkeypatch, talk, slots):
+    monkeypatch.setattr(crypto, "past_usd", lambda cid, sym, day, last, today: (100.0, day))
+    t = Talk()
+    for x in talk[:-1]:
+        t(x)
+    p = rules.parse(talk[-1], NOW, t.d.quotes(), t.d.aside)
+    assert p.slots["coins"] == ["bitcoin"]
+    assert (p.slots.get("date"), p.slots.get("date_to"), p.slots.get("change")) == slots
+
+
+def test_reminder_is_still_reminder():
+    q = [("fiat", {"from": ["usd"], "to": None, "amount": None})]
+    assert rules.parse("Напомни через час проверить курс доллара", NOW, q).intent == "reminder_set"
+    assert rules.parse("Поставь таймер на один час", NOW, q).intent == "timer_set"
 
 
 def test_follow_up_forgotten_after_pause():
     d = Dialog(ttl_s=300)
     d.add("курс биткоина", "crypto", "", now=100, slots={"coins": ["bitcoin"], "currency": "usd"})
     assert len(d.quotes(now=200)) == 1 and d.quotes(now=500) == []
-    d.clear()
-    assert d.quotes(now=200) == []
 
 
 def ask(text):

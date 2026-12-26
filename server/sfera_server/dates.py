@@ -182,8 +182,61 @@ def _spread(toks: list[str], today: date) -> list[str]:
     return toks
 
 
-def extract_all(text: str, today: date) -> tuple[list[tuple[str, str]], str]:
-    """Все даты с предлогом перед каждой и фраза без них. Дат нет — фраза как была."""
+def _bare_years(toks: list[str], years: bool) -> list[str]:
+    """«В начале 19-го» → «в начале 19-го года». years — речь уже шла о годах:
+    тогда и просто «а в 20-м?» — год, а не число месяца."""
+    out, i = [], 0
+    while i < len(toks):
+        n = _number(toks, i)
+        if not n:
+            out.append(toks[i])
+            i += 1
+            continue
+        out += toks[i:n[1]]
+        after = toks[n[1]] if n[1] < len(toks) else ""
+        edge = bool(out[:-(n[1] - i)]) and bool(_EDGE.fullmatch(out[-(n[1] - i) - 1]))
+        if (edge or (years and n[2])) and 0 < n[0] < 100 and after not in _YEAR_WORD | {"числа"} and not _month(after) \
+                and not (after in _AND and _number(toks, n[1] + 1)):
+            out.append("года")
+        i = n[1]
+    return out
+
+
+_INSTR = {"двумя": 2, "тремя": 3, "четырьмя": 4, "пятью": 5, "десятью": 10}
+_UNIT = re.compile(r"(?P<d>д(?:ень|ня|ней|нем|нями))|(?P<w>недел\w+)|(?P<m>месяц\w*)|(?P<y>год|года|годом|годами|лет)")
+
+
+def take_shift(text: str) -> tuple[tuple[str, int] | None, str]:
+    """«Годом позже», «через два месяца», «неделей раньше» → (("y", 1), …) и
+    фраза без этих слов; раньше — отрицательное число."""
+    toks = normalize(text).split()
+    for i in range(len(toks)):
+        before = toks[i] in ("через", "спустя")
+        j = i + before
+        n = (_INSTR[toks[j]], j + 1) if j < len(toks) and toks[j] in _INSTR else _number(toks, j)
+        cnt, k = (n[0], n[1]) if n else (1, j)
+        m = _UNIT.fullmatch(toks[k]) if k < len(toks) else None
+        after = toks[k + 1] if k + 1 < len(toks) else ""
+        if not m or not cnt < 1000 or not (before or after in ("позже", "позднее", "спустя", "раньше")):
+            continue
+        end = k + 1 + (after in ("позже", "позднее", "спустя", "раньше"))
+        return (m.lastgroup, -cnt if after == "раньше" else cnt), " ".join(toks[:i] + toks[end:])
+    return None, text
+
+
+def shift(d: str, by: tuple[str, int]) -> str:
+    """Дата через срок by; год и месяц целиком остаются годом и месяцем."""
+    unit, n = by
+    first = bounds(d)[0]
+    if unit in "dw":
+        return (first + timedelta(days=n * (7 if unit == "w" else 1))).isoformat()
+    out = _back(first, -n * (12 if unit == "y" else 1)).isoformat()
+    return out[:len(d)] if unit == "y" or len(d) == 7 else out
+
+
+def extract_all(text: str, today: date, years: bool = False) -> tuple[list[tuple[str, str]], str]:
+    """Все даты с предлогом перед каждой и фраза без них. Дат нет — фраза как
+    была. years — в разговоре уже шла речь о годах."""
     keep = re.sub(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", r"\1q\2q\3", text)
     toks = [re.sub(r"^(\d+)q(\d+)q(\d+)$", r"\1.\2.\3", t) for t in normalize(keep).split()]
     # Whisper пишет «на конец года» как «наконец года»
@@ -193,7 +246,7 @@ def extract_all(text: str, today: date) -> tuple[list[tuple[str, str]], str]:
     # «в 2018 году, на начало года» → «на начало 2018 года»
     joined = re.sub(r"\b(?:в )?(\d{4}) (?:году|года|год) (?:на |в )?(начал[оеа]|конец|конце)(?: года)?(?= |$)", r"на \2 \1 года",
                     " ".join(toks))
-    toks = _spread(joined.split(), today)
+    toks = _spread(_bare_years(joined.split(), years), today)
     out, rest, yearless, i = [], [], None, 0
     while i < len(toks):
         hit = _at(toks, i, today)

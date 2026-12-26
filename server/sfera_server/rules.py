@@ -221,8 +221,8 @@ def _unit_seconds(u: str) -> int:
 
 
 # --- Намерения ---------------------------------------------------------------------
-def parse(text: str, now: datetime, quotes: list = ()) -> Parsed | None:
-    """quotes — прошлые вопросы о курсах в этом разговоре (Dialog.quotes)."""
+def parse(text: str, now: datetime, quotes: list = (), aside: bool = False) -> Parsed | None:
+    """quotes, aside — прошлые вопросы о курсах в этом разговоре (Dialog)."""
     toks = tokens_with_numbers(text)
     if not toks:
         return None
@@ -256,6 +256,19 @@ def parse(text: str, now: datetime, quotes: list = ()) -> Parsed | None:
             return Parsed("timer_set", {"seconds": d[0]})
         return Parsed("none", {"reason": "timer_no_duration"})
 
+    # «Повтори» — последний ответ; «назови точные цифры» — последний курс
+    again = _repeat(toks)
+    if again:
+        if again == "figures" and quotes:
+            return Parsed(quotes[-1][0], dict(quotes[-1][1]))
+        return Parsed("repeat")
+
+    # «Напомни, как изменилась цена» — вопрос, а не напоминание
+    if toks[0] == "напомни":
+        rate = rates.find(text, now.date(), quotes, aside)
+        if rate:
+            return Parsed(*rate)
+
     if _has(toks, "напомни", "напомина"):
         if any(t in CANCEL for t in toks):
             return Parsed("reminder_cancel", _cancel_slots(toks))
@@ -269,7 +282,7 @@ def parse(text: str, now: datetime, quotes: list = ()) -> Parsed | None:
 
     # «Какой курс биткоина», «сто долларов в рублях», «сколько стоил доллар год
     # назад», «насколько он вырос»
-    rate = rates.find(text, now.date(), quotes)
+    rate = rates.find(text, now.date(), quotes, aside)
     if rate:
         return Parsed(*rate)
 
@@ -299,6 +312,27 @@ def parse(text: str, now: datetime, quotes: list = ()) -> Parsed | None:
         return Parsed("music_play", {"query": _music_query(toks)})
 
     return None
+
+
+_REPEAT_FILLER = set("пожалуйста еще раз последнее последний последнюю ответ фразу что ты сказала сказал мне о чем мы с "
+                     "тобой говорили сейчас только это свой а ну я не можешь назови скажи точные точную точный цифры "
+                     "цифру цифр сфера".split())
+
+
+def _repeat(toks: list) -> str | None:
+    """«Повтори», «что ты сказала», «не расслышал» → answer; «назови точные
+    цифры» → figures. Только если во фразе нет ничего другого."""
+    strs = [str(t) for t in toks]
+    figures = _has(toks, "цифр") and _has(toks, "точн")
+    if figures and len(strs) <= 5:  # Whisper: «точный цифр на зои» — «назови»
+        strs = [t for t in strs if t not in ("на", "зои", "зови")]
+    joined = " ".join(strs)
+    key = {"повтори", "повторить", "расслышал", "расслышала"}
+    if not (figures or key & set(strs) or "ты сказала" in joined or joined in ("еще раз", "еще раз пожалуйста")):
+        return None
+    if any(t not in _REPEAT_FILLER | key for t in strs):
+        return None
+    return "figures" if figures else "answer"
 
 
 # --- Радио ---------------------------------------------------------------------------

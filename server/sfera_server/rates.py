@@ -15,9 +15,11 @@ from .numbers import normalize
 INTENTS = ("crypto", "fiat")
 _CHANGE = re.compile(r"измени\w*|выросл?[аио]?|упал[аио]?|подорожал[аио]?|подешевел[аио]?|снизил\w*|повысил\w*|просел[аио]?|"
                      r"разниц\w|процент\w*")
+# Слова, по которым продолжение о курсе узнаётся и после посторонней темы
+_PRICE = re.compile(r"цен[аыу]|стоимость|курс\w*|стоил[аио]?|стоял[ао]?|стоит|подорожал\w*|подешевел\w*|процент\w*")
 # Слова вокруг вопроса о прошлом и об изменении — сверх тех, что знают find()
 _AROUND = set("курса курсов насколько сильно с со до по от между он она оно его ее они стал стала стало стоить раз посмотри "
-              "посчитай соотношении последний последнюю последние последнее было точно цифрах".split())
+              "посчитай соотношении последний последнюю последние последнее было точно цифрах еще потом затем напомни о этого".split())
 _ASSET = ("coins", "coin", "name", "currency", "from", "to", "amount")
 
 
@@ -75,21 +77,46 @@ def _change_of(found: list[tuple[str, str]], past: list[dict], today: date) -> d
     return change((today - timedelta(days=1)).isoformat(), None, today)
 
 
-def find(text: str, today: date, quotes: list[tuple[str, dict]] = ()) -> tuple[str, dict] | None:
+def _shifted(by: tuple[str, int], last: dict, changed: bool, today: date) -> dict | None:
+    """«А годом позже?» — от даты прошлого вопроса; после сравнения —
+    следующее (или предыдущее) сравнение: 2018→2019, потом 2019→2020."""
+    now = today.isoformat()
+    if last.get("change") and by[1] < 0:
+        base = last["date"]
+    else:
+        base = last.get("date_to") or (now if last.get("change") else last.get("date")) or now
+    try:
+        to = dates.shift(base, by)
+    except (ValueError, OverflowError):
+        return None
+    if not (last.get("change") or changed):
+        return {"date": to}
+    a, b = sorted((_first(base), _first(to)))
+    # Будущую дату не подменяем сегодняшней: ответ — «будущих курсов не знаю»
+    return change(a, b, today) if b <= now else {"date": to}
+
+
+def find(text: str, today: date, quotes: list[tuple[str, dict]] = (), aside: bool = False) -> tuple[str, dict] | None:
     """(намерение, слоты), если вся фраза — вопрос о курсе. quotes — прошлые
-    вопросы о курсе в этом разговоре, от старых к новым."""
+    вопросы о курсе в этом разговоре, от старых к новым. aside — после них был
+    свободный вопрос: тогда продолжение узнаётся только по словам о цене."""
     text = fiat.spell_signs(text)
-    found, rest = dates.extract_all(text, today)
+    by, cut = dates.take_shift(text) if quotes else (None, text)
+    if by:
+        text = cut
+    years = any((s.get("date") or "").endswith("-01-01") or (s.get("date_to") or "").endswith("-12-31")
+                or len(s.get("date") or "") == 4 for _, s in quotes[-1:])
+    found, rest = dates.extract_all(text, today, years)
     # Whisper: «как изменилась цена» → «как изменил сцена»
     toks = ["цена" if t == "сцена" else t for t in normalize(rest).split()]
     changed = any(_CHANGE.fullmatch(t) for t in toks)
     # «курс доллара за неделю» — тоже об изменении
     changed = changed or any(p == dates.SPAN for _, p in found)
-    if len(found) > 2:
+    if len(found) > 2 or (by and found):
         return None
-    if found or changed:
+    if found or changed or by:
         rest = " ".join(t for t in toks if not _CHANGE.fullmatch(t) and t not in _AROUND)
-    when = found[0][0] if found else "?" if changed else None
+    when = found[0][0] if found else "?" if changed or by else None
     hit = None
     for intent, f in (("crypto", crypto.find), ("fiat", fiat.find)):
         slots = f(rest, when)
@@ -97,12 +124,15 @@ def find(text: str, today: date, quotes: list[tuple[str, dict]] = ()) -> tuple[s
             hit = intent, asset(slots)
             break
     if not hit:
-        if not quotes or not (found or changed):
+        if not quotes or not (found or changed or by) or (aside and not any(_PRICE.fullmatch(t) for t in toks)):
             return None
         if any(t not in crypto._FILLER | fiat._FILLER | fiat.PAST for t in rest.split()):
             return None
         hit = quotes[-1][0], asset(quotes[-1][1])
     intent, slots = hit
+    if by:
+        moved = _shifted(by, quotes[-1][1], changed, today)
+        return (intent, {**slots, **moved}) if moved else None
     if changed:
         past = [s for i, s in quotes if i == intent and _about(s) == _about(slots)]
         slots.pop("amount", None)
