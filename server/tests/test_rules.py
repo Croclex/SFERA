@@ -389,6 +389,75 @@ def test_settings_api(monkeypatch, tmp_path):
     assert c.post("/v1/settings/preview", json={"speaker": "aidar"}).headers["content-type"] == "audio/wav"
 
 
+def test_local_model_switch(monkeypatch, tmp_path):
+    import time
+
+    from fastapi.testclient import TestClient
+
+    import sfera_server.app as app_mod
+    from sfera_server import runtime
+    from sfera_server.config import CONFIG
+
+    class FakeLlm:
+        def __init__(self):
+            self.model, self.log = "gemma4:12b", []
+
+        def models(self):
+            return ["gemma4:12b", "qwen3.5:9b"]
+
+        def switch(self, m):
+            self.log.append(("switch", m))
+            self.model = m
+
+        def warm(self, wanted):
+            self.log.append(("warm", self.model))
+
+        def unload(self):
+            self.log.append(("unload", self.model))
+
+    def log(n):  # модель загружается и выгружается в фоне
+        for _ in range(100):
+            if len(llm.log) >= n:
+                break
+            time.sleep(0.01)
+        time.sleep(0.02)
+        return llm.log
+
+    for k in runtime.EDITABLE + runtime.FLAGS:
+        monkeypatch.setattr(CONFIG, k, getattr(CONFIG, k))
+    monkeypatch.setattr(CONFIG, "llm_model", "gemma4:12b")
+    monkeypatch.setattr(CONFIG, "llm_enabled", True)
+    monkeypatch.setattr(CONFIG, "models_dir", str(tmp_path))
+    monkeypatch.setattr(CONFIG, "key", "")
+    llm = FakeLlm()
+    monkeypatch.setitem(app_mod._models, "llm", llm)
+    c = TestClient(app_mod.app)
+
+    assert c.get("/v1/settings").json()["values"]["llm_enabled"] is True
+    # выключить и заодно выбрать другую: выгружается та, что была в памяти
+    r = c.post("/v1/settings", json={"llm_enabled": False, "llm_model": "qwen3.5:9b"})
+    assert set(r.json()["changed"]) == {"локальная модель", "модель LLM"}
+    assert log(1) == [("unload", "gemma4:12b")] and llm.model == "qwen3.5:9b"
+    assert json.loads((tmp_path / "settings.json").read_text())["llm_enabled"] is False
+    assert "qwen3.5:9b" in c.get("/v1/settings").json()["options"]["llm_model"]
+    # после перезапуска сервера остаётся выключенной
+    CONFIG.llm_enabled = True
+    runtime.load()
+    assert CONFIG.llm_enabled is False
+    # смена модели у выключенной ничего не загружает
+    c.post("/v1/settings", json={"llm_model": "gemma4:12b"})
+    assert len(log(2)) == 1 and llm.model == "gemma4:12b"
+    c.post("/v1/settings", json={"llm_enabled": True})
+    assert log(2)[-1] == ("warm", "gemma4:12b")
+    assert c.post("/v1/settings", json={"llm_enabled": "нет"}).status_code == 400
+
+    # то же из бота Telegram
+    assert app_mod.BOT._set("llm выкл") == "Готово: локальная модель выключена."
+    assert app_mod.BOT._set("llm выкл") == "Локальная модель уже выключена."
+    assert "gemma4:12b — выключена" in app_mod.BOT._settings()
+    assert app_mod.BOT._set("llm вкл") == "Готово: локальная модель включена."
+
+
 def test_settings_need_key(monkeypatch):
     from fastapi.testclient import TestClient
 

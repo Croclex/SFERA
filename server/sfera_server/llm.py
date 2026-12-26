@@ -106,18 +106,32 @@ class Llm:
         except Exception as e:
             print(f"[LLM] смена модели: {e}", flush=True)
 
-    def warm(self, attempts: int = 30, pause: float = 10.0) -> bool:
+    def unload(self) -> None:
+        """Локальную модель выключили — освободить память MiniPC."""
+        try:
+            httpx.post(f"{self.url}/api/generate", json={"model": self.model, "keep_alive": 0}, timeout=30)
+            print(f"[LLM] {self.model} выгружена из памяти", flush=True)
+        except Exception as e:
+            print(f"[LLM] не удалось выгрузить {self.model}: {e}", flush=True)
+
+    def warm(self, attempts: int = 30, pause: float = 10.0, wanted=lambda: True) -> bool:
         """Загрузить модель в память при запуске сервера, чтобы первый вопрос
         после перезагрузки MiniPC не ждал её загрузки с диска. Ollama после
         перезагрузки может подняться позже контейнера — поэтому повторы
-        (по умолчанию до 5 минут). Запрос без prompt только загружает модель."""
+        (по умолчанию до 5 минут). Запрос без prompt только загружает модель.
+        wanted() — False, если модель успели выключить на странице настроек."""
         for i in range(attempts):
+            if not wanted():
+                return False
             t0 = time.time()
             try:
                 r = httpx.post(f"{self.url}/api/generate", json={"model": self.model, "keep_alive": self.keep_alive},
                                timeout=300)
                 r.raise_for_status()
                 print(f"[LLM] {self.model} загружена в память за {time.time() - t0:.0f} с", flush=True)
+                if not wanted():  # выключили, пока загружалась
+                    self.unload()
+                    return False
                 return True
             except Exception as e:
                 if i + 1 < attempts:

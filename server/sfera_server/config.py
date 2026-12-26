@@ -30,7 +30,8 @@ class Config:
     stt_threads: int = int(_env("SFERA_STT_THREADS", "0"))  # 0 — все ядра
     stt_beam: int = int(_env("SFERA_STT_BEAM", "1"))
     stt_prompt: str = _env("SFERA_STT_PROMPT", "")  # доп. подсказка: свои города, имена
-    # LLM через Ollama: запасной разбор фраз и свободные ответы
+    # LLM через Ollama: запасной разбор фраз и свободные ответы. Включается и
+    # выключается и на странице /settings
     llm_enabled: bool = _env("SFERA_LLM", "1") == "1"
     llm_url: str = _env("SFERA_LLM_URL", "http://localhost:11434")
     llm_model: str = _env("SFERA_LLM_MODEL", "gemma4:12b")

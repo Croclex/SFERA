@@ -13,6 +13,7 @@ from . import radio
 from .config import CONFIG
 
 EDITABLE = ("city", "tz", "tts_speaker", "llm_model", "cloud_model", "stt_model")
+FLAGS = ("llm_enabled",)  # да / нет
 SPEAKERS = ["xenia", "baya", "kseniya", "aidar", "eugene"]
 STT_MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo"]
 TZ_SUGGESTIONS = ["Asia/Tbilisi", "Europe/Moscow", "Europe/Kaliningrad", "Europe/Samara", "Asia/Yekaterinburg",
@@ -25,7 +26,7 @@ def path() -> str:
 
 
 def current() -> dict:
-    return {k: getattr(CONFIG, k) for k in EDITABLE}
+    return {k: getattr(CONFIG, k) for k in EDITABLE + FLAGS}
 
 
 def load() -> None:
@@ -39,6 +40,9 @@ def load() -> None:
         # cloud_model может быть пустой строкой: облако выключено со страницы
         if isinstance(data.get(k), str) and (data[k].strip() or k == "cloud_model"):
             setattr(CONFIG, k, data[k].strip())
+    for k in FLAGS:
+        if isinstance(data.get(k), bool):
+            setattr(CONFIG, k, data[k])
     if isinstance(data.get("tg_token"), str) and data["tg_token"].strip():
         CONFIG.tg_token = data["tg_token"].strip()
     if isinstance(data.get("tg_admin"), int) and data["tg_admin"]:

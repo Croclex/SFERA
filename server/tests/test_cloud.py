@@ -229,3 +229,14 @@ def test_unavailable_model_is_hidden_after_404(monkeypatch):
     assert g.check("gemini-2.5-flash-lite") == "HTTP 404: This model is no longer available to new users."
     assert g.check("gemini-3.5-flash-lite") == ""
     assert g.models() == ["gemini-3.5-flash-lite"]
+
+
+def test_local_model_switched_off(setup, monkeypatch):
+    client, c, llm = setup(None)  # облако ответило ошибкой, запасной модели нет
+    monkeypatch.setattr(server.CONFIG, "llm_enabled", False)
+    j = client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()
+    assert j["intent"] == "none" and c.calls and llm.calls == 0
+    # без обеих моделей команды по правилам работают
+    monkeypatch.setattr(server.CONFIG, "cloud_model", "")
+    assert client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()["intent"] == "none" and llm.calls == 0
+    assert client.post("/v1/text", json={"text": "таймер на пять минут"}).json()["intent"] == "timer_set"

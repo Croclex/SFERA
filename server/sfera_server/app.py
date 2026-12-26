@@ -75,9 +75,9 @@ def _load() -> None:
     _models["tts"] = Tts(CONFIG.models_dir, CONFIG.tts_speaker)
     _models["stt"] = Stt(CONFIG.models_dir, CONFIG.stt_model, CONFIG.stt_compute, CONFIG.stt_threads,
                          CONFIG.stt_beam, CONFIG.stt_prompt)
-    _models["llm"] = Llm(CONFIG.llm_url, CONFIG.llm_model, CONFIG.llm_timeout, CONFIG.llm_keep_alive) if CONFIG.llm_enabled else None
+    _models["llm"] = Llm(CONFIG.llm_url, CONFIG.llm_model, CONFIG.llm_timeout, CONFIG.llm_keep_alive)
     _models["cloud"] = Gemini(CONFIG.gemini_key, CONFIG.cloud_timeout) if CONFIG.gemini_key else None
-    llm = _models["llm"]
+    llm = _local_llm()
     print(f"[SFERA] версия {__version__}, модели загружены за {time.time() - t0:.0f} с: STT {CONFIG.stt_model}, TTS "
           f"{CONFIG.tts_speaker}, LLM {CONFIG.llm_model if llm else 'выключена'}"
           f"{'' if not llm or llm.available() else ' (недоступна: ' + CONFIG.llm_url + ')'}"
@@ -86,7 +86,17 @@ def _load() -> None:
     if llm:
         # Модель — в память сразу, в фоне: сервер отвечает на команды по
         # правилам, не дожидаясь её загрузки
-        threading.Thread(target=llm.warm, name="llm-warm", daemon=True).start()
+        _warm_llm()
+
+
+def _local_llm():
+    """Локальная модель (Ollama) или None, если её выключили на странице настроек."""
+    return _models.get("llm") if CONFIG.llm_enabled else None
+
+
+def _warm_llm() -> None:
+    threading.Thread(target=_models["llm"].warm, kwargs={"wanted": lambda: CONFIG.llm_enabled}, name="llm-warm",
+                     daemon=True).start()
 
 
 def _store_audio(pcm: bytes) -> str | None:
@@ -191,7 +201,7 @@ def ask_llm(text: str, timing: dict) -> Parsed | None:
     доработает в фоне впустую. timing["llm"] — всё время LLM (его показывает
     колонка), llm_cloud — время облака, если оно успело ответить."""
     from .llm import to_parsed
-    cloud, llm = _models.get("cloud"), _models.get("llm")
+    cloud, llm = _models.get("cloud"), _local_llm()
     history = DIALOG.history()
     now = CONFIG.now()
     t0 = time.time()
@@ -546,13 +556,23 @@ def _reload_stt(name: str) -> None:
 
 
 SETTING_NAMES = {"city": "город", "tz": "часовой пояс", "tts_speaker": "голос", "llm_model": "модель LLM",
-                 "cloud_model": "облачная модель", "stt_model": "распознавание речи"}
+                 "cloud_model": "облачная модель", "stt_model": "распознавание речи",
+                 "llm_enabled": "локальная модель"}
+
+
+def _unload_llm() -> None:
+    llm = _models["llm"]
+    llm.unload()
+    llm.model = CONFIG.llm_model
 
 
 def apply_settings(new: dict) -> list[str]:
     """Проверить и применить настройки (страница и бот Telegram). Возвращает
     названия изменённых; ValueError — что не так."""
-    new = {k: str(v).strip() for k, v in new.items() if k in runtime.EDITABLE and v is not None}
+    flags = {k: new[k] for k in runtime.FLAGS if new.get(k) is not None}
+    if not all(isinstance(v, bool) for v in flags.values()):
+        raise ValueError("включение локальной модели — true или false")
+    new = {k: str(v).strip() for k, v in new.items() if k in runtime.EDITABLE and v is not None} | flags
     llm, cloud = _models.get("llm"), _models.get("cloud")
     if "city" in new and not new["city"]:
         raise ValueError("пустой город")
@@ -580,8 +600,17 @@ def apply_settings(new: dict) -> list[str]:
         setattr(CONFIG, k, new[k])
     if "tts_speaker" in changed:
         _models["tts"].speaker = CONFIG.tts_speaker
-    if "llm_model" in changed and llm:
-        threading.Thread(target=llm.switch, args=(CONFIG.llm_model,), daemon=True).start()
+    if llm and "llm_enabled" in changed:
+        if CONFIG.llm_enabled:
+            llm.model = CONFIG.llm_model
+            _warm_llm()
+        else:  # выгрузить ту, что в памяти, а новую (если выбрана) — запомнить
+            threading.Thread(target=_unload_llm, daemon=True).start()
+    elif llm and "llm_model" in changed:
+        if CONFIG.llm_enabled:
+            threading.Thread(target=llm.switch, args=(CONFIG.llm_model,), daemon=True).start()
+        else:
+            llm.model = CONFIG.llm_model
     if "stt_model" in changed:
         _stt_loading.set()
         threading.Thread(target=_reload_stt, args=(CONFIG.stt_model,), daemon=True).start()
@@ -625,7 +654,7 @@ def _apply_telegram(token: str, admin: int) -> list[str]:
 
 @app.post("/v1/settings")
 def set_settings(body: dict = Body(...)) -> dict:
-    """Частичное обновление: city, tz, tts_speaker, llm_model, cloud_model, stt_model,
+    """Частичное обновление: city, tz, tts_speaker, llm_enabled, llm_model, cloud_model, stt_model,
     tg_token (tg_token_clear), tg_admin."""
     try:
         token, admin = _telegram_values(body)
@@ -664,7 +693,7 @@ def preview_voice(body: dict = Body(...)) -> Response:
 def health(request: Request) -> dict:
     if not _authorized(request):
         return {"ok": bool(_models), "version": __version__}
-    llm = _models.get("llm")
+    llm = _local_llm()
     return {"ok": bool(_models), "version": __version__, "stt": CONFIG.stt_model, "llm": bool(llm and llm.available()),
             "cloud": CONFIG.cloud_model if _models.get("cloud") else "",
             "tts": CONFIG.tts_speaker, "tz": CONFIG.tz, "city": CONFIG.city}

@@ -31,6 +31,13 @@ input,select{width:100%;padding:10px;font-size:1em;border:1px solid var(--line);
 button{padding:11px 14px;font-size:1em;border:0;border-radius:10px;background:var(--accent);color:#fff;cursor:pointer}
 button.sec{background:transparent;color:var(--accent);border:1px solid var(--accent)}
 button:disabled{opacity:.55}
+.switch{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer}
+.switch input{appearance:none;-webkit-appearance:none;flex:none;width:46px;height:26px;padding:0;margin:0;border:0;border-radius:999px;background:var(--line);position:relative;cursor:pointer;transition:background .2s}
+.switch input::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .2s}
+.switch input:checked{background:var(--accent)}
+.switch input:checked::after{transform:translateX(20px)}
+.switch input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+select:disabled{opacity:.55}
 #save{width:100%;margin-top:4px}
 #msg{min-height:1.4em;margin-top:10px}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
@@ -88,12 +95,13 @@ button:disabled{opacity:.55}
   </div>
   </div>
   <div class="card">
-    <label for="llm" data-i18n>Модель LLM <small>(Ollama)</small></label>
-    <select id="llm"></select>
-    <p class="hint" data-i18n>Отвечает на свободные вопросы. Старая модель выгружается из памяти, новая загружается за 10–20 с.</p>
+    <label for="llmon" class="switch"><span data-i18n>Локальная модель <small>(Ollama)</small></span><input id="llmon" type="checkbox" role="switch"></label>
+    <select id="llm" aria-label="Ollama"></select>
+    <p class="hint" data-i18n>Отвечает на свободные вопросы. Загружается за 10–20 с; выключенная выгружается и освобождает память MiniPC.</p>
+    <p class="hint bad" id="nollm" data-i18n hidden>Обе модели выключены: колонка поймёт только команды по правилам, а на свободные вопросы ответит «Не поняла».</p>
     <label for="cloud" data-i18n>Облачная модель <small>(Google Gemini)</small></label>
     <select id="cloud"></select>
-    <p class="hint" id="cloudhint" data-i18n>Если выбрана, отвечает первой; не ответила (нет сети, кончился бесплатный лимит) — отвечает локальная. В облако уходят фраза и недавний разговор.</p>
+    <p class="hint" id="cloudhint" data-i18n>Если выбрана, отвечает первой; не ответила (нет сети, кончился бесплатный лимит) — отвечает локальная, если включена. В облако уходят фраза и недавний разговор.</p>
     <label for="stt" data-i18n>Распознавание речи <small>(Whisper)</small></label>
     <select id="stt"></select>
     <p class="hint" data-i18n>Крупнее — точнее, но медленнее. Смена модели — до минуты (скачивание при первом выборе).</p>
@@ -149,10 +157,11 @@ const EN = {
 "Голос ответов": "Reply voice",
 "▶ Послушать": "▶ Listen",
 "Короткие фразы самой колонки (время, «будильников нет») остаются голосом из её памяти.": "Short phrases built into the speaker (time, “no alarms”) keep the voice stored on it.",
-"Модель LLM <small>(Ollama)</small>": "LLM model <small>(Ollama)</small>",
-"Отвечает на свободные вопросы. Старая модель выгружается из памяти, новая загружается за 10–20 с.": "Answers open questions. The old model is unloaded; the new one loads in 10–20 s.",
+"Локальная модель <small>(Ollama)</small>": "Local model <small>(Ollama)</small>",
+"Обе модели выключены: колонка поймёт только команды по правилам, а на свободные вопросы ответит «Не поняла».": "Both models are off: the speaker will understand only rule-based commands and answer “Не поняла” (didn’t understand) to open questions.",
+"Отвечает на свободные вопросы. Загружается за 10–20 с; выключенная выгружается и освобождает память MiniPC.": "Answers open questions. Loads in 10–20 s; when off, it is unloaded and frees the MiniPC’s memory.",
 "Облачная модель <small>(Google Gemini)</small>": "Cloud model <small>(Google Gemini)</small>",
-"Если выбрана, отвечает первой; не ответила (нет сети, кончился бесплатный лимит) — отвечает локальная. В облако уходят фраза и недавний разговор.": "If selected, it answers first; if it fails (no network, free quota used up), the local model answers. The phrase and recent conversation are sent to the cloud.",
+"Если выбрана, отвечает первой; не ответила (нет сети, кончился бесплатный лимит) — отвечает локальная, если включена. В облако уходят фраза и недавний разговор.": "If selected, it answers first; if it fails (no network, free quota used up), the local model answers, if it is on. The phrase and recent conversation are sent to the cloud.",
 "Распознавание речи <small>(Whisper)</small>": "Speech recognition <small>(Whisper)</small>",
 "Крупнее — точнее, но медленнее. Смена модели — до минуты (скачивание при первом выборе).": "Larger is more accurate but slower. Switching takes up to a minute (download on first use).",
 "Бот Telegram <small>(токен от @BotFather)</small>": "Telegram bot <small>(token from @BotFather)</small>",
@@ -229,9 +238,11 @@ async function load() {
   $('tzlist').replaceChildren(...j.options.tz.map(t => { const o = document.createElement('option'); o.value = t; return o; }));
   fill($('voice'), j.options.tts_speaker, j.values.tts_speaker);
   fill($('llm'), j.options.llm_model, j.values.llm_model);
+  $('llmon').checked = j.values.llm_enabled;
   fill($('stt'), j.options.stt_model, j.values.stt_model);
   fill($('cloud'), ['', ...j.options.cloud_model], j.values.cloud_model);
   $('cloud').disabled = !j.cloud_key && !j.values.cloud_model;
+  llmState();
   $('tgtoken').value = '';
   $('tgclear').hidden = !j.telegram.token_set;
   $('tgadmin').value = j.telegram.admin || '';
@@ -239,6 +250,12 @@ async function load() {
   settingsTexts();
   $('login').hidden = true; $('form').hidden = false;
 }
+
+function llmState() {
+  $('llm').disabled = !$('llmon').checked;
+  $('nollm').hidden = $('llmon').checked || !!$('cloud').value;
+}
+$('llmon').onchange = $('cloud').onchange = llmState;
 
 // Тексты, которые зависят от ответа сервера (и от языка)
 let lastSettings = null;
@@ -270,7 +287,7 @@ $('form').onsubmit = async e => {
   e.preventDefault();
   $('save').disabled = true; $('msg').textContent = tr('Сохраняю…', 'Saving…'); $('msg').className = '';
   const body = {city: $('city').value.trim(), tz: $('tz').value.trim(), tts_speaker: $('voice').value,
-                llm_model: $('llm').value, cloud_model: $('cloud').value, stt_model: $('stt').value,
+                llm_enabled: $('llmon').checked, llm_model: $('llm').value, cloud_model: $('cloud').value, stt_model: $('stt').value,
                 tg_token: $('tgtoken').value.trim(), tg_admin: $('tgadmin').value.trim()};
   try {
     const j = await (await api('/v1/settings', {method: 'POST', body: JSON.stringify(body)})).json();

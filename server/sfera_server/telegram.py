@@ -47,7 +47,8 @@ TITLES = {"city": "Город", "tz": "Часовой пояс", "tts_speaker": 
           "llm_model": "Модель LLM", "cloud_model": "Облачная модель"}
 SET_NAMES = {"city": "город", "tz": "пояс", "tts_speaker": "голос", "stt_model": "распознавание",
              "llm_model": "llm", "cloud_model": "облако"}
-OFF_WORDS = ("нет", "выкл", "off", "none", "-")
+OFF_WORDS = ("нет", "выкл", "выключить", "off", "none", "-")
+ON_WORDS = ("да", "вкл", "включить", "on")
 # /aec <действие>
 AEC_ACTIONS = {"замер": "cal", "замерить": "cal", "cal": "cal", "калибровка": "cal",
                "вкл": "on", "включить": "on", "on": "on", "выкл": "off", "выключить": "off", "off": "off",
@@ -305,6 +306,8 @@ class Bot:
         lines = ["Настройки Сферы:"]
         for k, title in TITLES.items():
             v = values.get(k) or ("не используется" if k == "cloud_model" else "—")
+            if k == "llm_model" and values.get("llm_enabled") is False:
+                v += " — выключена"
             lines.append(f"• {title}: {v}  (/set {SET_NAMES[k]} …)")
         return "\n".join(lines)
 
@@ -318,6 +321,11 @@ class Bot:
         if not value:
             hint = ", ".join(options.get(key) or []) or "любое значение"
             return f"{TITLES[key]} сейчас: {values.get(key) or '—'}\nВарианты: {hint}\nПример: /set {SET_NAMES[key]} …"
+        if key == "llm_model" and value.lower() in OFF_WORDS + ON_WORDS:
+            on = value.lower() in ON_WORDS
+            state = "включена" if on else "выключена"
+            changed = self.settings_set({"llm_enabled": on})
+            return f"Готово: локальная модель {state}." if changed else f"Локальная модель уже {state}."
         if key == "cloud_model" and value.lower() in OFF_WORDS:
             value = ""
         try:
@@ -334,7 +342,7 @@ class Bot:
                 "• /set пояс Asia/Tbilisi\n"
                 "• /set голос baya\n"
                 "• /set распознавание medium\n"
-                "• /set llm gemma4:12b\n"
+                "• /set llm gemma4:12b  (или /set llm выкл, /set llm вкл)\n"
                 "• /set облако gemini-2.5-flash  (или /set облако нет)\n\n"
                 "Варианты для любой настройки: /set голос — без значения.")
 
