@@ -102,11 +102,13 @@ class Silero:
             for r in SILERO_RATES:
                 for p in SILERO_PITCHES:
                     out.append((f"{sp}-{r[0]}{p[0]}", {"speaker": sp, "rate": r, "pitch": p}))
+        return out + self.random_variants(SILERO_RANDOM_VOICES)
+
+    @staticmethod
+    def random_variants(n: int) -> list[tuple[str, dict]]:
         rnd = random.Random(1)
-        for k in range(SILERO_RANDOM_VOICES):
-            out.append((f"rnd{k:02d}", {"speaker": "random", "rate": rnd.choice(SILERO_RATES),
-                                        "pitch": rnd.choice(SILERO_PITCHES)}))
-        return out
+        return [(f"rnd{k:02d}", {"speaker": "random", "rate": rnd.choice(SILERO_RATES),
+                                 "pitch": rnd.choice(SILERO_PITCHES)}) for k in range(n)]
 
     def synth(self, text: str, v: dict) -> np.ndarray:
         ssml = f'<speak><prosody rate="{v["rate"]}" pitch="{v["pitch"]}">{text}</prosody></speak>'
@@ -156,6 +158,9 @@ def main() -> None:
                     help="потолок клипов на класс (× weight). Если фраз много, каждая получает "
                          "случайную часть голосов и вариантов")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--new-voices", type=int, default=0, metavar="N",
+                    help="только N новых случайных голосов Silero (сверх обычных, без Piper): "
+                         "свежие исходники для класса, где обычные уже использованы")
     ap.add_argument("--from-phrase", type=int, default=0,
                     help="только фразы класса с этого номера (новые, дописанные в конец), "
                          "бюджет --max-per-class делится между ними")
@@ -164,9 +169,13 @@ def main() -> None:
     cfg = load_commands()
     window = cfg["window_ms"] / 1000
     classes = synth_classes(cfg, args.classes)
-    engines = [ENGINES[e.strip()]() for e in args.engines.split(",") if e.strip()]
-
-    combos = [(e, tag, v) for e in engines for tag, v in e.variants()]
+    if args.new_voices:
+        silero = Silero()
+        combos = [(silero, tag, v) for tag, v in silero.random_variants(SILERO_RANDOM_VOICES + args.new_voices)
+                  [SILERO_RANDOM_VOICES:]]
+    else:
+        engines = [ENGINES[e.strip()]() for e in args.engines.split(",") if e.strip()]
+        combos = [(e, tag, v) for e in engines for tag, v in e.variants()]
     print(f"голосов и вариантов на фразу: {len(combos)}; классов: {len(classes)}")
 
     t0 = time.time()

@@ -218,6 +218,11 @@ def run_live(ser: "serial.Serial", args) -> None:
     plan = live_plan(load_commands(), args.count, only)
     if only_ph:
         plan = [(l, k, n, [p for p in ph if p.lower() in only_ph] or ph) for l, k, n, ph in plan]
+    if args.say:
+        if len(plan) != 1:
+            raise SystemExit("--say: нужна ровно одна метка в -l")
+        say = [x.strip() for x in args.say.split(";") if x.strip()]
+        plan = [(plan[0][0], plan[0][1], len(say), say)]
     out = args.out
     total = sum(n for _, _, n, _ in plan)
     done_before = sum(min(n, len(existing(out, l))) for l, _, n, _ in plan)
@@ -299,6 +304,8 @@ def main() -> None:
     ap.add_argument("--pause", type=float, default=0.3, help="пауза между клипами в --auto, с")
     ap.add_argument("--live", action="store_true", help="живой проверочный набор: все классы по очереди с подсказкой фразы")
     ap.add_argument("--focus", help="с --live: эти фразы втрое чаще, через запятую («Отбой,Тише»)")
+    ap.add_argument("--say", help="с --live и одной меткой -l: говорить эти фразы вместо фраз из commands.yaml, "
+                    "через «;» (например, контрольные вопросы, которых нет в обучении)")
     ap.add_argument("--phrases", help="с --live: только эти фразы, через «;» («Отбой;Привет, Сфера»)")
     args = ap.parse_args()
     # Имя без пути (dataset_voice4) — папка внутри ml/datasets
