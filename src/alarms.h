@@ -15,7 +15,8 @@ void update(uint32_t nowMs);  // проверка срабатываний и з
 // day: today / tomorrow / after_tomorrow (как в ответе сервера). Если время
 // уже прошло — на сутки позже. note — текст напоминания, nullptr/"" — будильник.
 // false: часы не установлены или все ALARM_MAX слотов заняты.
-bool add(int hour, int minute, const char *day, const char *note = nullptr);
+// second — для «через N минут».
+bool add(int hour, int minute, const char *day, const char *note = nullptr, int second = 0);
 int removeAt(int hour, int minute, Which which = Which::Any);  // сколько удалено
 bool removeNext(Which which = Which::Any);                     // ближайший
 int clear(Which which = Which::Any);                           // сколько удалено

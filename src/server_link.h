@@ -27,6 +27,7 @@ struct Result {
   bool hasTime;
   bool all;  // alarm_cancel / reminder_cancel: «удали все»
   int hour, minute;
+  int second;    // «через N минут» — с точностью до секунды, иначе 0
   char day[16];  // today / tomorrow / after_tomorrow
   int seconds;   // timer_set
   int level;     // volume_set

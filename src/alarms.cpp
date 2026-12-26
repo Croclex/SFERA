@@ -164,7 +164,7 @@ void Alarms::update(uint32_t nowMs) {
   }
 }
 
-bool Alarms::add(int hour, int minute, const char *day, const char *note) {
+bool Alarms::add(int hour, int minute, const char *day, const char *note, int second) {
   tm t;
   if (!WallClock::now(t)) {
     Console::printf("[ALARM] часы не установлены — будильник поставить нельзя\n");
@@ -181,7 +181,7 @@ bool Alarms::add(int hour, int minute, const char *day, const char *note) {
   t.tm_mday += offset;
   t.tm_hour = constrain(hour, 0, 23);
   t.tm_min = constrain(minute, 0, 59);
-  t.tm_sec = 0;
+  t.tm_sec = constrain(second, 0, 59);
   t.tm_isdst = -1;
   time_t at = mktime(&t);
   if (at <= now) {  // часы платы и сервера могут чуть расходиться
@@ -195,8 +195,8 @@ bool Alarms::add(int hour, int minute, const char *day, const char *note) {
   sortAlarms();
   save();
   localtime_r(&at, &t);
-  Console::printf("[ALARM] %s на %04d-%02d-%02d %02d:%02d%s%s\n", note && *note ? "напоминание" : "будильник",
-                  t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, note && *note ? ": " : "",
+  Console::printf("[ALARM] %s на %04d-%02d-%02d %02d:%02d:%02d%s%s\n", note && *note ? "напоминание" : "будильник",
+                  t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, note && *note ? ": " : "",
                   note ? note : "");
   return true;
 }
@@ -315,7 +315,7 @@ bool Alarms::snooze() {
   if (!WallClock::now(t)) return false;
   t.tm_min += ALARM_SNOOZE_MIN;
   mktime(&t);  // нормализует переход через час и сутки
-  return add(t.tm_hour, t.tm_min, "today", note.c_str());
+  return add(t.tm_hour, t.tm_min, "today", note.c_str(), t.tm_sec);
 }
 
 void Alarms::startTimer(uint32_t seconds) {

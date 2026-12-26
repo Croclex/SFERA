@@ -7,7 +7,7 @@
 """
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from . import rules
 from .numbers import ORDINAL_GEN, tokens_with_numbers
@@ -61,10 +61,11 @@ def _infinitive(t) -> bool:
 
 
 def _reminder(slots: dict, now: datetime) -> Parsed:
-    """Пока уточняли, минута могла пройти — тогда плата поставила бы на завтра."""
-    if slots["day"] == "today" and (slots["hour"], slots["minute"]) <= (now.hour, now.minute):
-        t = now + timedelta(minutes=1)
-        slots = {**slots, "hour": t.hour, "minute": t.minute}
+    """Пока уточняли, время могло пройти — тогда плата поставила бы на завтра.
+    Напомнить сразу, как колонка договорит."""
+    at = (slots["hour"], slots["minute"], slots.get("second", 0))
+    if slots["day"] == "today" and at <= (now.hour, now.minute, now.second):
+        slots = {"text": slots.get("text", ""), **rules.in_seconds(10, now)}
     return Parsed("reminder_set", slots)
 
 
@@ -103,9 +104,7 @@ def adopt(pending: dict, parsed: Parsed, text: str, now: datetime) -> Parsed:
         return parsed
     s = parsed.slots
     if parsed.intent == "timer_set" and s.get("seconds"):
-        t = now + timedelta(seconds=max(60, s["seconds"]))
-        day = {0: "today", 1: "tomorrow"}.get((t.date() - now.date()).days)
-        slots = {"hour": t.hour, "minute": t.minute, "day": day}
+        slots = rules.in_seconds(s["seconds"], now)
     elif parsed.intent in ("alarm_set", "reminder_set") and "hour" in s:
         slots = {k: s[k] for k in ("hour", "minute", "day") if k in s}
     else:

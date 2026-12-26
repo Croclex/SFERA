@@ -84,13 +84,13 @@ HTTP без шифрования внутри домашней сети, пор�
 
 | intent | slots | что делает плата |
 |---|---|---|
-| `alarm_set` | `hour`, `minute`, `day` (`today`/`tomorrow`) | ставит будильник |
+| `alarm_set` | `hour`, `minute`, `day` (`today`/`tomorrow`), `second` | ставит будильник. `second` есть только у «через N минут» |
 | `alarm_cancel` | `hour`, `minute` (если названо) или `all: true` | отменяет будильник на это время, ближайший или все (напоминания не трогает) |
 | `reminder_cancel` | `hour`, `minute` (если названо) или `all: true` | то же для напоминаний |
 | `alarm_list` | — | присылает свои будильники в `/v1/intent` и проигрывает ответ |
 | `timer_set` | `seconds` | запускает таймер |
 | `timer_cancel` | — | отменяет таймер |
-| `reminder_set` | `text`, `hour`, `minute`, `day` | ставит напоминание. Нет времени или текста — сервер отвечает `none` с вопросом («Когда напомнить?», «О чём напомнить?») и ждёт ответа минуту |
+| `reminder_set` | `text`, `hour`, `minute`, `day`, `second` | ставит напоминание. Нет времени или текста — сервер отвечает `none` с вопросом («Когда напомнить?», «О чём напомнить?») и ждёт ответа минуту |
 | `weather` | `city`, `when` (`now`/`today`/`tomorrow`/`after_tomorrow`) | только проигрывает ответ |
 | `crypto` | `coins` (id CoinGecko) или `coin` + `name` (от LLM), `currency`, `date`, `date_to`, `change` | только проигрывает ответ |
 | `fiat` | `from` (коды валют), `to`, `amount`, `date`, `date_to`, `change` | только проигрывает ответ |

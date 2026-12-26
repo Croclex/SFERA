@@ -346,7 +346,8 @@ bool apply(const Backend::Result &r) {
   const char *i = r.intent;
   if (!strcmp(i, "alarm_set") || !strcmp(i, "reminder_set")) {
     const bool reminder = i[0] == 'r';
-    if (!Alarms::add(r.hour, r.minute, r.day, reminder ? (r.note[0] ? r.note : "напоминание") : nullptr)) {
+    if (!Alarms::add(r.hour, r.minute, r.day, reminder ? (r.note[0] ? r.note : "напоминание") : nullptr,
+                     r.second)) {
       Voice::say("no_time");
       return false;
     }

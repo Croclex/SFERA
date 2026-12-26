@@ -681,6 +681,7 @@ bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   r.all = s["all"] | false;
   r.hour = s["hour"] | 0;
   r.minute = s["minute"] | 0;
+  r.second = s["second"] | 0;
   strlcpy(r.day, s["day"] | "", sizeof(r.day));
   r.seconds = s["seconds"] | 0;
   r.level = s["level"] | 0;

@@ -388,14 +388,20 @@ def _cancel_slots(toks: list) -> dict:
     return {"hour": h, "minute": m}
 
 
+def in_seconds(seconds: int, now: datetime) -> dict:
+    """Слоты «через N»: время с секундами, иначе «через две минуты», сказанное
+    в 15:22:39, наступило бы в 15:24:00 — на 39 секунд раньше."""
+    t = now + timedelta(seconds=seconds)
+    slots = {"hour": t.hour, "minute": t.minute, "day": "today" if t.date() == now.date() else "tomorrow"}
+    return {**slots, "second": t.second} if t.second else slots
+
+
 def _timed(intent: str, toks: list, now: datetime) -> Parsed:
     """Будильник или напоминание: абсолютное время или «через N минут»."""
     if "через" in toks:
         d = find_duration(toks, toks.index("через"))
         if d:
-            t = now + timedelta(seconds=d[0])
-            day = "today" if t.date() == now.date() else "tomorrow"
-            return Parsed(intent, {"hour": t.hour, "minute": t.minute, "day": day})
+            return Parsed(intent, in_seconds(d[0], now))
     c = find_clock(toks)
     if not c:
         return Parsed("none", {"reason": f"{intent}_no_time"})

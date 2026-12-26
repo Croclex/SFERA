@@ -160,4 +160,16 @@ def test_question_expires():
 def test_minute_passed_while_asking():
     p = {"intent": "reminder_set", "ask": "text", "slots": {"hour": 14, "minute": 20, "day": "today"}}
     s = clarify.answer(p, "выключить плиту", NOW).slots
-    assert (s["hour"], s["minute"], s["day"]) == (14, 21, "today")
+    assert s == {"hour": 14, "minute": 20, "second": 10, "day": "today", "text": "выключить плиту"}
+
+
+def test_in_minutes_keeps_seconds():  # живой лог: «через две минуты» прозвенело через 1:21
+    now = datetime(2026, 12, 26, 15, 22, 39)
+    p = {"intent": "reminder_set", "ask": "time", "slots": {"text": ""}}
+    at = clarify.answer(p, "Через две минуты", now)
+    assert at.slots == {"hour": 15, "minute": 24, "second": 39, "day": "today", "text": ""}
+    s = clarify.answer(clarify.missing(at), "Выключить плиту", now.replace(second=45)).slots
+    assert (s["minute"], s["second"], s["text"]) == (24, 39, "выключить плиту")
+    assert "second" not in clarify.answer(p, "В семь вечера", now).slots
+    late = clarify.answer(p, "Через две минуты", datetime(2026, 12, 26, 23, 59, 30)).slots
+    assert (late["hour"], late["minute"], late["second"], late["day"]) == (0, 1, 30, "tomorrow")
