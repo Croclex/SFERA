@@ -314,7 +314,10 @@ async def _read_utterance(request: Request, is_mulaw: bool, on_end=None) -> byte
 def _transcribe(pcm: bytes) -> tuple[str, int]:
     """Текст и сколько мс ушло на распознавание."""
     t0 = time.time()
-    text = _models["stt"].transcribe(pcm)
+    # Колонка спросила время — подсказать Whisper, какие бывают ответы: без этого
+    # короткое «Через две минуты» он слышит как «Тбилис две минуты»
+    hint = clarify.hint(DIALOG.pending())
+    text = _models["stt"].transcribe(pcm, hint) if hint else _models["stt"].transcribe(pcm)
     return text, int((time.time() - t0) * 1000)
 
 

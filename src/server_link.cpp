@@ -115,7 +115,11 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
     return false;
   }
 
-  uint32_t cursor = AudioIn::position();
+  // Отвечают часто сразу, пока ещё ждём, чтобы стихло эхо (TAIL_MS): начало
+  // слова уже прозвучало. Берём звук чуть раньше — в запись он войдёт, а на
+  // детектор речи не влияет. Без подавления эха там хвост собственного голоса
+  const int back = Aec::enabled() ? UTT_LOOKBACK_MS / (int)FRAME_MS : 0;
+  uint32_t cursor = AudioIn::position() - back * FRAME;
   const uint32_t base = cursor;  // позиция AudioIn кадра 0
   s_capGen = gen;
   setCapture(Backend::PhraseState::Waiting);
@@ -124,6 +128,12 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
   float noise = 0, peak = 0, thr = VAD_MIN_RMS;
   int loudRun = 0, start = -1, speech = 0, quiet = 0;
   size_t i = 0;
+  // Первый кадр фразы: UTT_PREROLL_MS до речи, а если говорили уже в начале
+  // записи — всё, что есть
+  const auto firstFrame = [back](int start) {
+    const int pre = UTT_PREROLL_MS / (int)FRAME_MS;
+    return (size_t)(start > pre && start > back + 10 ? start - pre : 0);
+  };
   for (; i < maxFrames; i++) {
     if (stale(gen)) return false;
     int16_t *f = buf + i * FRAME;
@@ -135,9 +145,10 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
     for (size_t k = 0; k < FRAME; k++) acc += (float)f[k] * f[k];
     const float rms = sqrtf(acc / FRAME);
 
-    if (i < 5) {  // калибровка по первым 100 мс
+    if ((int)i < back) continue;
+    if ((int)i < back + 5) {  // калибровка по первым 100 мс
       noise += rms / 5;
-      if (i == 4) noise = constrain(noise, 30.0f, (float)VAD_NOISE_MAX);
+      if ((int)i == back + 4) noise = constrain(noise, 30.0f, (float)VAD_NOISE_MAX);
       continue;
     }
     thr = max(noise * VAD_FACTOR, (float)VAD_MIN_RMS);
@@ -148,7 +159,7 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
         if (++loudRun >= 3) {
           start = (int)i - 2;
           setCapture(Backend::PhraseState::Speaking);
-          upStart(buf, (start > UTT_PREROLL_MS / (int)FRAME_MS ? start - UTT_PREROLL_MS / FRAME_MS : 0) * FRAME);
+          upStart(buf, firstFrame(start) * FRAME);
           speech = 3;
           quiet = 0;
           peak = rms;
@@ -192,8 +203,7 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
     return false;
   }
 
-  const int pre = UTT_PREROLL_MS / FRAME_MS;
-  const size_t first = start > pre ? start - pre : 0;
+  const size_t first = firstFrame(start);
   const size_t last = min(i, i - quiet + UTT_TAIL_FRAMES);  // 200 мс тишины после речи
   from = first * FRAME;
   count = (last - first) * FRAME;
@@ -202,8 +212,8 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
   s_capFrom = base + start * FRAME;
   s_capTo = base + (i - quiet + 1) * FRAME;
   setCapture(Backend::PhraseState::Recorded);
-  Console::printf("[SRV] фраза %.1f с (шум %.0f, порог %.0f, пик %.0f)\n",
-                  (float)count / AUDIO_SAMPLE_RATE, noise, thr, peak);
+  Console::printf("[SRV] фраза %.1f с, речь через %d мс (шум %.0f, порог %.0f, пик %.0f)\n",
+                  (float)count / AUDIO_SAMPLE_RATE, (start - back) * (int)FRAME_MS, noise, thr, peak);
   return true;
 }
 
@@ -978,14 +988,24 @@ void request(const Request &q) {
     return;
   }
   if (q.type == Type::EndDialog) {
-    // Без ответа колонке: сервер только стирает память разговора
+    // Без ответа колонке: сервер лишь перестаёт ждать ответа на свой вопрос
     Result r{};
     String resp;
     const bool ok = post(ss, "/v1/dialog/end", "application/json", reinterpret_cast<const uint8_t *>("{}"), 2, resp, r);
-    Console::printf("[SRV] конец разговора → память сервера %s\n", ok ? "стёрта" : r.error);
+    Console::printf("[SRV] конец разговора → сервер %s\n", ok ? "знает" : r.error);
     if (ss.target >= 0) {
       if (ok) ss.done();
       else ss.drop(ss.target);
+    }
+    // Не дошло (соединение оборвано вместе с отменённой фразой) — повторить,
+    // пока не начался новый разговор: иначе сервер ждал бы ответа на вопрос
+    static int tries = 0;
+    tries = ok ? 0 : tries + 1;
+    if (tries >= 3) tries = 0;
+    else if (!ok && !stale(q.gen)) {
+      vTaskDelay(pdMS_TO_TICKS(500));
+      if (!stale(q.gen)) xQueueSend(s_requests, &q, 0);
+      else tries = 0;
     }
     return;
   }

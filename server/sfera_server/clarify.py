@@ -25,6 +25,17 @@ _TIME = (rules.HOUR_UNIT | rules.MIN_UNIT | rules.SEC_UNIT | rules.DAYPART | set
              "поставь меня разбуди время это примерно хочу мне надо".split()))
 
 
+_HINTS = {
+    "time": "Когда напомнить? Через две минуты. Через пять минут. Через час. В семь вечера. Завтра в девять утра. Отмена.",
+    "duration": "На сколько поставить таймер? На две минуты. Пять минут. Полчаса. На час. Отмена.",
+}
+
+
+def hint(pending: dict | None) -> str:
+    """Подсказка Whisper для ответа на вопрос; пусто — обычная."""
+    return _HINTS.get(pending["ask"], "") if pending else ""
+
+
 def missing(p: Parsed) -> dict | None:
     """Чего не хватает для команды — или None, если уточнять нечего."""
     if p.intent == "reminder_set" and not p.slots.get("text"):
@@ -57,13 +68,23 @@ def _reminder(slots: dict, now: datetime) -> Parsed:
     return Parsed("reminder_set", slots)
 
 
+def _fix_in(toks: list) -> list:
+    """«Через» в начале ответа Whisper часто портит: «Без две минуты»,
+    «Тбилис две минуты», «В пять минут», «Без час». После него — только срок,
+    поэтому первое слово ничего другого значить не может."""
+    if len(toks) < 2 or not isinstance(toks[0], str) or toks[0] == "через" or toks[0] in rules.DAY_WORDS:
+        return toks
+    rest = toks[1:]
+    minutes = len(rest) == 2 and isinstance(rest[0], int) and isinstance(rest[1], str) and \
+        rest[1].startswith(("минут", "секунд"))
+    hour = len(rest) == 1 and rest[0] in ("час", "часа", "полчаса") and (toks[0] == "без" or toks[0] not in _TIME)
+    if hour:
+        rest = ["час" if rest[0] == "часа" else rest[0]]
+    return ["через", *rest] if minutes or hour else toks
+
+
 def _time(toks: list, intent: str, now: datetime) -> Parsed | None:
     """«Через пять минут», «в семь вечера», «семь тридцать», «пять минут»."""
-    # «Через две минуты» Whisper слышит и как «Без две минуты»: часа нет —
-    # значит, не «без двух минут восемь»
-    if toks[0] == "без" and sum(isinstance(t, int) for t in toks) == 1 and rules._has(toks, "минут", "секунд", "час") \
-            and not rules._has(toks, "полдень", "полночь"):
-        toks = ["через", *toks[1:]]
     if "через" not in toks and rules._has(toks, "минут", "секунд", "полчаса") and "в" not in toks and "без" not in toks \
             and not any(t in rules.HOUR_UNIT for t in toks):
         toks = ["через", *toks]
@@ -133,6 +154,7 @@ def answer(pending: dict, text: str, now: datetime) -> Parsed | None:
         return Parsed("timer_set", {"seconds": d[0]}) if d else None
     if toks[0] in _ASKING:
         return None
+    toks = _fix_in(toks)
     extra = [t for t in toks if isinstance(t, str) and t not in _TIME and not t.startswith("пол")]
     if extra and pending["intent"] == "alarm_set":
         return None

@@ -96,11 +96,32 @@ def test_other_command_or_cancel(say, start):
     assert say("Через пять минут")[0] == "none"
 
 
-@pytest.mark.parametrize("heard", ["Без две минуты.", "Без двух минут", "Через две минуты"])
+@pytest.mark.parametrize("heard", ["Без две минуты.", "Без двух минут", "Через две минуты", "Тбилис две минуты.",
+                                   "В две минуты", "Пес две минуты"])
 def test_misheard_in(say, heard):  # живой лог: Whisper услышал «Без» вместо «Через»
     say("Установи напоминание")
     assert say(heard)[1] == "О чём напомнить?"
     assert talk(say, "Стирка")[2] == {"hour": 14, "minute": 22, "day": "today", "text": "стирка"}
+
+
+def test_fix_does_not_touch_real_times(say):
+    assert talk(say, "Поставь будильник", "Без часа")[2]["hour"] == 15
+    assert talk(say, "Поставь будильник", "В час")[2]["minute"] == 0
+    assert talk(say, "Поставь будильник", "В пять минут седьмого")[0] == "none"  # не «через пять минут»
+    assert talk(say, "Поставь будильник", "Завтра в пять часов")[2]["day"] == "tomorrow"
+
+
+def test_whisper_hint(say, monkeypatch):
+    got = []
+    stt = type("S", (), {"transcribe": lambda self, pcm, prompt="": got.append(prompt) or "Через две минуты"})()
+    monkeypatch.setitem(server._models, "stt", stt)
+    send = lambda: say.client.post("/v1/utterance", content=b"\0\0" * 16000)  # noqa: E731
+    say("Поставь напоминание")
+    send()  # «Через две минуты» → «О чём напомнить?» — тут подсказка обычная
+    send()
+    say("Поставь таймер")
+    send()
+    assert ["Когда напомнить" in p for p in got] == [True, False, False] and "таймер" in got[2] and not got[1]
 
 
 def test_llm_understood_as_timer(say, monkeypatch):
