@@ -13,6 +13,7 @@
 #include "audio_in.h"
 #include "aec.h"
 #include "audio_out.h"
+#include "bt_speaker.h"
 #include "commands.h"
 #include "config.h"
 #include "detector.h"
@@ -155,6 +156,7 @@ static void printHelp() {
       "  timer <сек>   — таймер, timer off — отменить\n"
       "  setup         — точка доступа для настройки с телефона, setup off — выключить\n"
       "  aec           — подавление эха: aec cal — замерить задержку, aec on|off, aec delay <мс>\n"
+      "  bt            — Bluetooth-колонка: состояние; bt on|off, bt press power|play|vol+|vol- <мс>, bt wired on|off, bt sync on|off\n"
       "  ota           — обновление прошивки: ota check — проверить GitHub, ota update — обновить\n"
       "  radio         — радио: состояние; radio stop — выключить; radio <путь> — поток с сервера\n");
 }
@@ -227,8 +229,7 @@ static void handleVolume(char *arg) {
       Console::printf("Громкость 1…%d\n", VOLUME_STEPS);
       return;
     }
-    Settings::setVolume(v);
-    AudioOut::setVolume(v);
+    Commands::setVolume(v);
     AudioOut::tone(1000, 150);
   }
   Console::printf("[VOL] громкость %d/%d\n", Settings::volume(), VOLUME_STEPS);
@@ -298,6 +299,34 @@ static void handleTimer(char *arg) {
   }
 }
 
+static void handleBt(char *arg) {
+  char name[8];
+  unsigned ms;
+  BtSpeaker::Button button;
+  if (!arg || !*arg) {
+    BtSpeaker::printStatus();
+  } else if (!strcmp(arg, "wired on") || !strcmp(arg, "wired off")) {
+    BtSpeaker::setWired(!strcmp(arg, "wired on"));
+    BtSpeaker::printStatus();
+  } else if (!strcmp(arg, "sync on") || !strcmp(arg, "sync off")) {
+    BtSpeaker::setSync(!strcmp(arg, "sync on"));
+    BtSpeaker::printStatus();
+  } else if (sscanf(arg, "press %7s %u", name, &ms) == 2 && BtSpeaker::find(name, button)) {
+    if (!BtSpeaker::press(button, ms))
+      Console::printf("[BT] не нажала: от 1 до %d мс, и прошлое нажатие должно закончиться\n", BT_PRESS_MAX_MS);
+  } else if (!strcmp(arg, "on") || !strcmp(arg, "off")) {
+    if (!BtSpeaker::wired()) {
+      Console::printf("[BT] сначала bt wired on\n");
+      return;
+    }
+    const BtSpeaker::Start r = BtSpeaker::power(!strcmp(arg, "on"));
+    if (r == BtSpeaker::Start::Already) Console::printf("[BT] уже так\n");
+    if (r == BtSpeaker::Start::Busy) Console::printf("[BT] прошлое нажатие ещё не закончилось\n");
+  } else {
+    Console::printf("Формат: bt | bt on | bt off | bt press vol+ 150 | bt press play 2300 | bt wired on | bt sync off\n");
+  }
+}
+
 static void handleLine(char *line) {
   char *arg = strchr(line, ' ');
   if (arg) {
@@ -349,6 +378,7 @@ static void handleLine(char *line) {
   else if (!strcmp(line, "ask") && arg && *arg) handleAsk(arg);
   else if (!strcmp(line, "alarm")) handleAlarm(arg);
   else if (!strcmp(line, "timer")) handleTimer(arg);
+  else if (!strcmp(line, "bt")) handleBt(arg);
   else if (!strcmp(line, "aec") && arg && !strcmp(arg, "cal")) {
     if (!Aec::calibrate()) Console::printf("[AEC] замер уже идёт или AEC не запущен\n");
   } else if (!strcmp(line, "aec") && arg && !strcmp(arg, "on")) Aec::setEnabled(true);
@@ -409,6 +439,7 @@ void setup() {
 
   Console::begin();
   Settings::begin();
+  BtSpeaker::begin();
   Led::begin();
 
   if (!psramFound()) {
@@ -449,6 +480,7 @@ void loop() {
   pollSerial();
   WallClock::update(now);
   Alarms::update(now);
+  BtSpeaker::update(now);
   Portal::update(now);
   Ota::update(now);
   // /update в боте Telegram: проверить GitHub, результат уйдёт в чат

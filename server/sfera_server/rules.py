@@ -36,6 +36,13 @@ BYE_WORDS = BYE_KEYS | {"все", "всё", "до", "больше", "ничег�
 ACK_KEYS = {"окей", "ок", "okay", "ok", "хорошо", "ладно", "ясно", "понятно", "понял", "поняла", "принято", "отлично",
             "ага", "угу"}
 ACK_WORDS = ACK_KEYS | {"ну", "а", "да", "все", "вот", "и", "тогда", "сфера"}
+# Кнопка PLAY Bluetooth-колонки: фраза целиком из этих слов и ключевое
+PLAYER_FILLER = {"поставь", "сделай", "на", "в", "мне", "пожалуйста", "блютуз", "колонку", "колонке", "колонки", "радио",
+                 "сфера", "ну", "а", "кнопку", "давай", "ка", "дальше", "снова", "опять", "эту", "мою", "с"}
+PLAYER_MUSIC = ("музык", "песн", "трек", "воспроизведени")
+PLAYER_RESUME = {"продолжи", "продолжить", "продолжим"}  # сами по себе; «продолжай» — только о музыке
+PLAYER_ON = {"включи", "запусти", "вруби", "играй", "верни", "продолжай"} | PLAYER_RESUME
+PLAYER_BUTTON = {"плей", "плэй", "play"}
 # Громкость на шаг: «громче», «сделай потише», «прибавь звук»
 LOUDER = {"громче", "погромче"}
 QUIETER = {"тише", "потише", "тиши", "потиши"}  # «тиши» — так иногда пишет Whisper
@@ -326,6 +333,10 @@ def parse(text: str, now: datetime, quotes: list = (), aside: bool = False) -> P
     if step:
         return step
 
+    player = _player(toks)
+    if player:
+        return player
+
     radio = _radio(toks, text)
     if radio:
         return radio
@@ -383,6 +394,32 @@ def _radio(toks: list, text: str) -> Parsed | None:
     query = [str(t) for t in toks
              if not (isinstance(t, str) and (t.startswith(PLAY_STEMS) or t.startswith(RADIO_STEMS) or t in RADIO_FILLER))]
     return Parsed("radio_play", {"query": " ".join(query), "text": " ".join(str(t) for t in toks)})
+
+
+def _player(toks: list) -> Parsed | None:
+    """«Пауза», «выключи музыку» → music_pause; «продолжи», «включи музыку» →
+    music_resume; «нажми плей» → music_button. Во всех случаях плата нажимает
+    PLAY Bluetooth-колонки. Названо, что включить («музыку Queen»), — не сюда."""
+    strs = [str(t) for t in toks]
+    press = any(t in ("нажми", "жми") for t in strs)
+    # «Нажми плей» Whisper слышит и как «Нажми, пли»
+    button = [t for t in strs if t in PLAYER_BUTTON or (press and t in ("пли", "плеи", "плейер", "плеер"))]
+    pause = [t for t in strs if t.startswith("пауз")]
+    music = [t for t in strs if t.startswith(PLAYER_MUSIC)]
+    off = [t for t in strs if t in CANCEL]
+    on = [t for t in strs if t in PLAYER_ON]
+    if set(strs) - PLAYER_FILLER - {"нажми", "жми"} - set(button + pause + music + off + on):
+        return None
+    if button and not off:
+        return Parsed("music_button")
+    if pause:
+        # «Сними с паузы», «убери паузу»
+        return Parsed("music_resume" if off or on else "music_pause")
+    if music and off:
+        return Parsed("music_pause")
+    if (music and (on or "поставь" in strs)) or (on and set(on) <= PLAYER_RESUME and "радио" not in strs):
+        return Parsed("music_resume")
+    return None
 
 
 def _volume_step(toks: list) -> Parsed | None:

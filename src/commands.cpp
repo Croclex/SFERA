@@ -2,6 +2,7 @@
 
 #include "alarms.h"
 #include "audio_out.h"
+#include "bt_speaker.h"
 #include "config.h"
 #include "led.h"
 #include "log.h"
@@ -38,18 +39,29 @@ static uint32_t cmdDate() {
 }
 
 // --- Громкость ----------------------------------------------------------------
+static int applyVolume(int level, int btSteps) {
+  level = constrain(level, 1, VOLUME_STEPS);
+  if (level != Settings::volume()) {
+    Settings::setVolume(level);
+    AudioOut::setVolume(level);
+  }
+  BtSpeaker::changeVolume(btSteps);
+  return level;
+}
+
+int Commands::setVolume(int level) { return applyVolume(level, level - Settings::volume()); }
+int Commands::changeVolume(int steps) { return applyVolume(Settings::volume() + steps, steps); }
+
 // Короткий тон на новой громкости — так слышно, что изменилось
 static uint32_t changeVolume(int delta) {
   const int was = Settings::volume();
-  const int now = constrain(was + delta, 1, VOLUME_STEPS);
+  const int now = Commands::changeVolume(delta);
   if (now == was) {
     Console::printf("[VOL] уже %s: %d/%d\n", delta > 0 ? "максимум" : "минимум", now, VOLUME_STEPS);
     AudioOut::tone(0, 120);
     AudioOut::playError();
     return 420;
   }
-  Settings::setVolume(now);
-  AudioOut::setVolume(now);
   Console::printf("[VOL] громкость %d/%d\n", now, VOLUME_STEPS);
   AudioOut::tone(0, 120);  // пауза после сигнала «команда принята»
   AudioOut::tone(1000, 150);
@@ -78,18 +90,29 @@ static uint32_t done() {
   return 390;
 }
 
-// --- Заглушки -----------------------------------------------------------------
-// Блютуз внешней колонки: способ управления ещё не выбран (ESP32-S3 не умеет
-// классический Bluetooth). Пока только ответ голосом.
-static uint32_t cmdBtOn() {
-  Console::printf("[BT] заглушка: включить блютуз внешней колонки\n");
-  return Voice::say("bt_on");
+// --- Bluetooth-колонка --------------------------------------------------------
+static uint32_t bluetooth(bool on) {
+  const char *phrase = on ? "bt_on" : "bt_off";
+  if (!BtSpeaker::wired()) {
+    Console::printf("[BT] колонка не подключена (bt wired on) — только ответ голосом\n");
+    return Voice::say(phrase);
+  }
+  switch (BtSpeaker::power(on)) {
+    case BtSpeaker::Start::Started:
+      return Voice::say(phrase);
+    case BtSpeaker::Start::Already:
+      Console::printf("[BT] колонка уже %s\n", on ? "включена" : "выключена");
+      if (Backend::say(on ? "Блютуз уже включён." : "Блютуз уже выключен.")) return 0;
+      return done();
+    case BtSpeaker::Start::Busy:
+      Console::printf("[BT] прошлое нажатие ещё не закончилось\n");
+      break;
+  }
+  AudioOut::playError();
+  return 300;
 }
-
-static uint32_t cmdBtOff() {
-  Console::printf("[BT] заглушка: выключить блютуз внешней колонки\n");
-  return Voice::say("bt_off");
-}
+static uint32_t cmdBtOn() { return bluetooth(true); }
+static uint32_t cmdBtOff() { return bluetooth(false); }
 
 // --- Погода — через сервер (ответ придёт позже и проиграется сам) -------------
 static uint32_t weather(const char *when) {

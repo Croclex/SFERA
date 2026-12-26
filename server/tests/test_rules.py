@@ -147,6 +147,34 @@ def test_volume_step_not_matched():
     assert p("включи песню группы кино") == ("music_play", {"query": "группы кино"})
 
 
+@pytest.mark.parametrize("text, intent", [
+    ("Пауза.", "music_pause"),
+    ("Поставь на паузу.", "music_pause"),
+    ("Поставь музыку на паузу, пожалуйста", "music_pause"),
+    ("Выключи музыку.", "music_pause"),
+    ("Останови музыку", "music_pause"),
+    ("Продолжи.", "music_resume"),
+    ("Продолжим музыку.", "music_resume"),
+    ("Продолжай музыку", "music_resume"),
+    ("Включи музыку", "music_resume"),
+    ("Поставь музыку", "music_resume"),
+    ("Сними с паузы", "music_resume"),
+    ("Нажми плей", "music_button"),
+    ("Нажми, пли.", "music_button"),
+    ("Нажми play.", "music_button"),
+    ("Плей", "music_button"),
+])
+def test_player(text, intent):
+    assert p(text) == (intent, {})
+
+
+@pytest.mark.parametrize("text", ["сделай паузу на пять минут", "продолжай", "что такое пауза", "нажми на кнопку",
+                                  "продолжи рассказ", "включи", "поставь", "пли"])
+def test_not_player(text):
+    r = p(text)
+    assert r is None or not r[0].startswith("music_")
+
+
 def test_unknown():
     assert p("привет как дела") is None
     assert p("расскажи анекдот") is None

@@ -52,6 +52,11 @@ void Settings::setServerKey(const String &key) {
   else s_prefs.putString("skey", key);
 }
 
+bool Settings::btWired() { return s_prefs.getBool("btw", false); }
+void Settings::setBtWired(bool on) { s_prefs.putBool("btw", on); }
+bool Settings::btSync() { return s_prefs.getBool("bts", true); }
+void Settings::setBtSync(bool on) { s_prefs.putBool("bts", on); }
+
 size_t Settings::loadBlob(const char *key, void *buf, size_t size) {
   return s_prefs.isKey(key) ? s_prefs.getBytes(key, buf, size) : 0;
 }

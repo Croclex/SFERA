@@ -59,7 +59,8 @@ def test_station_by_name(text, want):
     ("следующая станция", "radio_next"),
     ("переключи радио", "radio_next"),
     ("включи радио", "radio_play"),
-    ("включи музыку", "music_play"),   # не радио: своей музыки пока нет
+    ("включи музыку", "music_resume"),   # не радио: PLAY Bluetooth-колонки
+    ("поставь радио на паузу", "music_pause"),
     ("включи свет", None),
     ("сделай радио громче", "volume_up"),
     ("стоп", "bye"),

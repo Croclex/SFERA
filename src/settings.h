@@ -23,6 +23,11 @@ void setServerRemote(const String &url);
 String serverKey();  // ключ доступа к серверу
 void setServerKey(const String &key);
 
+bool btWired();  // Bluetooth-колонка подключена проводами (bt_speaker.cpp)
+void setBtWired(bool on);
+bool btSync();  // «Громче» и «Тише» меняют и громкость Bluetooth-колонки
+void setBtSync(bool on);
+
 // Будильники — двоичный блок (alarms.cpp)
 size_t loadBlob(const char *key, void *buf, size_t size);
 void saveBlob(const char *key, const void *buf, size_t size);

@@ -3,6 +3,7 @@
 #include "aec.h"
 #include "alarms.h"
 #include "audio_out.h"
+#include "bt_speaker.h"
 #include "commands.h"
 #include "config.h"
 #include "detector.h"
@@ -419,15 +420,31 @@ bool apply(const Backend::Result &r) {
   if (!strcmp(i, "volume_up") || !strcmp(i, "volume_down")) {
     const int steps = constrain(r.steps, 1, VOLUME_STEPS);
     const int was = Settings::volume();
-    const int now = constrain(was + (i[7] == 'u' ? steps : -steps), 1, VOLUME_STEPS);
-    Settings::setVolume(now);
-    AudioOut::setVolume(now);
+    const int now = Commands::changeVolume(i[7] == 'u' ? steps : -steps);
     Console::printf("[VOL] громкость %d/%d (было %d)\n", now, VOLUME_STEPS, was);
     return true;  // ответ сервера «Сделала громче» — уже на новой громкости
   }
+  // «Пауза», «Продолжи», «Нажми плей» — одна и та же кнопка PLAY колонки. Играет
+  // ли музыка, плата не знает: «Пауза» на паузе её включит
+  if (!strncmp(i, "music_", 6) && strcmp(i, "music_play")) {
+    if (!strcmp(i, "music_pause") && (Radio::playing() || Radio::paused())) {
+      Radio::stop();
+      if (!Backend::say("Выключила радио.")) AudioOut::playOk();
+      return false;
+    }
+    if (!BtSpeaker::isOn()) {
+      Console::printf("[BT] колонка выключена — PLAY не нажимаю\n");
+      if (!Backend::say("Блютуз колонка выключена.")) AudioOut::playError();
+      return false;
+    }
+    if (!BtSpeaker::press(BtSpeaker::Button::Play, BT_PLAY_PRESS_MS)) {
+      AudioOut::playError();
+      return false;
+    }
+    return true;
+  }
   if (!strcmp(i, "volume_set") && r.level >= 1 && r.level <= VOLUME_STEPS) {
-    Settings::setVolume(r.level);
-    AudioOut::setVolume(r.level);
+    Commands::setVolume(r.level);
     Console::printf("[VOL] громкость %d/%d\n", r.level, VOLUME_STEPS);
   }
   return true;  // погода, время, ответ LLM, «не поняла» — только голос
@@ -490,10 +507,14 @@ void handleResult(Backend::Result &r, uint32_t now) {
                        (!strcmp(r.intent, "radio_play") || !strcmp(r.intent, "radio_next"));
   if (radioOn) Radio::play(r.radioPath, r.station);
 
+  // Музыка заиграла — тоже конец разговора: иначе песня ушла бы на сервер как фраза
+  const bool musicOn = r.kind == Backend::Kind::Phrase && speak &&
+                       (!strcmp(r.intent, "music_resume") || !strcmp(r.intent, "music_button"));
+
   // «Отбой», «всё, спасибо» — прощание и конец разговора: больше не слушаем
   // «Обнови прошивку» — тоже: дальше колонка говорит сама и, возможно,
   // перезагрузится. Радио — тоже конец разговора: дальше оно играет
-  if (!strcmp(r.intent, "bye") || !strcmp(r.intent, "update_check") || radioOn) {
+  if (!strcmp(r.intent, "bye") || !strcmp(r.intent, "update_check") || radioOn || musicOn) {
     Console::printf("[ASR] конец разговора → жду wake word\n");
     enterWaitWake();
     return;

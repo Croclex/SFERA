@@ -133,6 +133,12 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
         return "Сделала громче."
     if i == "volume_down":
         return "Сделала тише."
+    if i == "music_pause":
+        return "Ставлю на паузу."
+    if i == "music_resume":
+        return "Включаю музыку."
+    if i == "music_button":
+        return "Нажимаю плей."
     if i == "music_play":
         return "Своей музыки пока нет, но могу включить радио. Скажите: включи радио."
     if i in ("radio_play", "radio_next"):
