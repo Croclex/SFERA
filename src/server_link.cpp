@@ -665,6 +665,7 @@ bool parse(Session &ss, const String &body, Result &r, Timing &tm) {
   strlcpy(r.text, doc["text"] | "", sizeof(r.text));
   strlcpy(r.reply, doc["reply"] | "", sizeof(r.reply));
   strlcpy(r.intent, doc["intent"] | "none", sizeof(r.intent));
+  r.ask = doc["ask"] | false;
   JsonObject s = doc["slots"];
   r.hasTime = s["hour"].is<int>();
   r.all = s["all"] | false;

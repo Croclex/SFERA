@@ -41,6 +41,9 @@ bool s_wantPhrase = false;
 // Звонок остановлен wake word, но последнюю фразу не поняли: если человек
 // замолчит, звонить дальше, а не считать, что он проснулся
 bool s_ringUnsure = false;
+// Сервер задал вопрос («Когда напомнить?»): следующая фраза — ответ на него,
+// его разбирает сервер. Модель слышит в «Отмена» команду «Отмени таймер»
+bool s_answering = false;
 
 void enterListening(uint32_t now, uint32_t extraMs = 0) {
   s_state = State::Listening;
@@ -50,6 +53,7 @@ void enterListening(uint32_t now, uint32_t extraMs = 0) {
 
 void enterWaitWake() {
   s_state = State::WaitWake;
+  s_answering = false;
   s_phraseGen = 0;
   s_hasCandidate = false;
   s_mixedCandidates = false;
@@ -109,6 +113,9 @@ void runCommand(const Command *cmd, const DetectionEvent &ev) {
   Console::printf("[ASR] жду следующую команду %d с\n", LISTEN_WINDOW_MS / 1000);
 }
 
+// Пока колонка ждёт ответа на свой вопрос, сама она понимает только «Стоп»
+bool localAllowed(const char *label) { return !s_answering || !strcmp(label, "stop"); }
+
 // Записанная фраза: выполнить на плате, отправить на сервер или выбросить.
 // Решаем, когда модель просмотрела фразу целиком (событие о команде приходит
 // позже конца речи).
@@ -123,7 +130,7 @@ void decidePhrase() {
   // Детектор речи сбросил звук как слишком короткий и ждёт дальше, а модель
   // уверенно узнала в нём команду — не ждать конца окна записи
   if (p.state == Backend::PhraseState::Waiting && s_hasCandidate &&
-      s_candidate.confidence >= LOCAL_FALLBACK_CONF &&
+      s_candidate.confidence >= LOCAL_FALLBACK_CONF && localAllowed(s_candidate.label) &&
       (int32_t)(Detector::processedPos() - s_candidate.pos) >= (int32_t)(PHRASE_SEEN_MS * AUDIO_SAMPLE_RATE / 1000)) {
     const DetectionEvent cand = s_candidate;
     s_hasCandidate = false;
@@ -151,6 +158,11 @@ void decidePhrase() {
     Console::printf("[ASR] фраза %.1f с — фон, а не речь → не отправляю\n", sec);
     Backend::decide(p.gen, false);
     s_wantPhrase = true;  // окно ожидания продолжается — слушаем дальше
+    return;
+  }
+  if (!localAllowed(cand.label) || (s_answering && !cmd)) {
+    Console::printf("[ASR] фраза %.1f с — ответ на вопрос колонки → сервер\n", sec);
+    Backend::decide(p.gen, true);
     return;
   }
   if (p.durMs > LOCAL_CMD_MAX_MS) {
@@ -427,6 +439,7 @@ void handleResult(Backend::Result &r, uint32_t now) {
     return;
   }
   if (mine) s_phraseGen = 0;
+  if (mine) s_answering = r.ok && r.ask;
   if (mine) s_ringUnsure = r.ok ? !strcmp(r.intent, "none") : !r.silence;
 
   if (!r.ok) {
@@ -434,7 +447,7 @@ void handleResult(Backend::Result &r, uint32_t now) {
     if (r.silence) {
       // Детектор речи не набрал 0,3 с громкого звука (короткое тихое «Тише»),
       // а модель команду в этой записи узнала — выполняем её
-      if (mine && s_hasCandidate && s_candidate.confidence >= LOCAL_FALLBACK_CONF) {
+      if (mine && s_hasCandidate && s_candidate.confidence >= LOCAL_FALLBACK_CONF && localAllowed(s_candidate.label)) {
         const DetectionEvent cand = s_candidate;
         s_hasCandidate = false;
         Console::printf("[ASR] фраза не записана, но модель узнала '%s' → плата\n", cand.label);

@@ -151,6 +151,9 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt:
     }
     print(f"[SFERA] «{text}» → {parsed.intent} {out['slots']} «{reply}» {timing}", flush=True)
     remember(text, parsed, reply)
+    # Колонка ждёт ответа на свой вопрос: плата отдаст следующую фразу серверу,
+    # даже если модель узнала в ней команду («Отмена» — «Отмени таймер»)
+    out["ask"] = DIALOG.pending() is not None
     if not inline:
         return out
     audio = mulaw.encode(pcm) if fmt == "mulaw" else pcm
@@ -258,6 +261,8 @@ def understand(text: str) -> tuple[Parsed, dict]:
         if from_llm and (from_llm.intent != "none" or parsed is None):
             parsed = from_llm
     parsed = parsed or Parsed("none")
+    if pending:
+        parsed = clarify.adopt(pending, parsed, text, CONFIG.now())
     if parsed.intent in ("radio_play", "radio_next"):
         t0 = time.time()
         pick_station(parsed)
@@ -392,6 +397,7 @@ def say(request: Request, body: dict = Body(...)):
 def dialog_end() -> dict:
     """«Отбой», который узнала сама плата (фраза до сервера не дошла). Память
     разговора не стирается: она забудется сама после паузы."""
+    DIALOG.ask(None)  # «Стоп» вместо ответа на вопрос: больше не ждём
     print("[SFERA] конец разговора на колонке", flush=True)
     return {"ok": True}
 

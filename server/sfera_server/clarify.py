@@ -59,6 +59,11 @@ def _reminder(slots: dict, now: datetime) -> Parsed:
 
 def _time(toks: list, intent: str, now: datetime) -> Parsed | None:
     """«Через пять минут», «в семь вечера», «семь тридцать», «пять минут»."""
+    # «Через две минуты» Whisper слышит и как «Без две минуты»: часа нет —
+    # значит, не «без двух минут восемь»
+    if toks[0] == "без" and sum(isinstance(t, int) for t in toks) == 1 and rules._has(toks, "минут", "секунд", "час") \
+            and not rules._has(toks, "полдень", "полночь"):
+        toks = ["через", *toks[1:]]
     if "через" not in toks and rules._has(toks, "минут", "секунд", "полчаса") and "в" not in toks and "без" not in toks \
             and not any(t in rules.HOUR_UNIT for t in toks):
         toks = ["через", *toks]
@@ -67,6 +72,28 @@ def _time(toks: list, intent: str, now: datetime) -> Parsed | None:
         if p.intent == intent:
             return p
     return None
+
+
+def adopt(pending: dict, parsed: Parsed, text: str, now: datetime) -> Parsed:
+    """Ответ на «Когда напомнить?» с ослышкой поняла только LLM — и, не зная
+    вопроса, сделала таймер или будильник. Ставим то, о чём шла речь."""
+    want = pending["intent"]
+    if pending["ask"] != "time" or parsed.intent == want or rules._has(tokens_with_numbers(text), "таймер", "будильник", "напомн", "напомин"):
+        return parsed
+    s = parsed.slots
+    if parsed.intent == "timer_set" and s.get("seconds"):
+        t = now + timedelta(seconds=max(60, s["seconds"]))
+        day = {0: "today", 1: "tomorrow"}.get((t.date() - now.date()).days)
+        slots = {"hour": t.hour, "minute": t.minute, "day": day}
+    elif parsed.intent in ("alarm_set", "reminder_set") and "hour" in s:
+        slots = {k: s[k] for k in ("hour", "minute", "day") if k in s}
+    else:
+        return parsed
+    if not slots.get("day"):
+        return parsed
+    if want == "reminder_set":
+        slots["text"] = pending["slots"].get("text", "")
+    return Parsed(want, slots)
 
 
 def answer(pending: dict, text: str, now: datetime) -> Parsed | None:

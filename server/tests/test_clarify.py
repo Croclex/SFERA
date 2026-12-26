@@ -96,6 +96,31 @@ def test_other_command_or_cancel(say, start):
     assert say("Через пять минут")[0] == "none"
 
 
+@pytest.mark.parametrize("heard", ["Без две минуты.", "Без двух минут", "Через две минуты"])
+def test_misheard_in(say, heard):  # живой лог: Whisper услышал «Без» вместо «Через»
+    say("Установи напоминание")
+    assert say(heard)[1] == "О чём напомнить?"
+    assert talk(say, "Стирка")[2] == {"hour": 14, "minute": 22, "day": "today", "text": "стирка"}
+
+
+def test_llm_understood_as_timer(say, monkeypatch):
+    monkeypatch.setattr(say.llm, "parse", lambda *a, **k: Parsed("timer_set", {"seconds": 120}))
+    assert talk(say, "Установи напоминание", "Бес дье минуты")[1] == "О чём напомнить?"
+    say("Отмена")
+    assert talk(say, "Поставь будильник", "Бес дье минуты")[::2] == \
+        ("alarm_set", {"hour": 14, "minute": 22, "day": "today"})
+    assert talk(say, "Поставь будильник", "Лучше таймер на пару минут")[0] == "timer_set"
+
+
+def test_board_is_told_about_question(say):
+    ask = lambda t: say.client.post("/v1/text", json={"text": t}).json()["ask"]  # noqa: E731
+    assert ask("Поставь будильник") and ask("Бим бом")  # не поняла — всё ещё ждёт
+    assert not ask("Отмена") and not ask("Который час")
+    ask("Поставь будильник")
+    say.client.post("/v1/dialog/end")  # «Стоп», который узнала плата
+    assert not ask("Бим бом")
+
+
 def test_question_is_repeated(say):
     say("Поставь напоминание")
     assert say("Угу")[1] == "Когда напомнить?"

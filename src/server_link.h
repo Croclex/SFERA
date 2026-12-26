@@ -22,6 +22,7 @@ struct Result {
   char text[128];   // распознанный текст
   char reply[160];  // текст ответа (для лога)
   char intent[20];
+  bool ask;  // сервер задал вопрос («Когда напомнить?») и ждёт ответа
   // слоты (docs/PROTOCOL.md)
   bool hasTime;
   bool all;  // alarm_cancel / reminder_cancel: «удали все»
