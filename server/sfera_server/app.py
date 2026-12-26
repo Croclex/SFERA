@@ -129,9 +129,9 @@ def _respond(parsed: Parsed, text: str, timing: dict, inline: bool = False, fmt:
     t0 = time.time()
     try:
         reply = replies.build(parsed, now, CONFIG.city)
-    except Exception as e:  # сеть до Open-Meteo и т. п.
+    except Exception as e:  # сеть до Open-Meteo, CoinGecko, ЦБ и т. п.
         print(f"[SFERA] ошибка ответа: {e}", flush=True)
-        reply = "Не получилось узнать. Попробуйте позже." if parsed.intent == "weather" else None
+        reply = "Не получилось узнать. Попробуйте позже." if parsed.intent in ("weather", "crypto", "fiat") else None
     timing["reply"] = int((time.time() - t0) * 1000)
     t0 = time.time()
     pcm = _models["tts"].synth(reply) if reply else b""

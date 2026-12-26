@@ -140,6 +140,11 @@ def words(n: int, gender: str = "m", case: str = "nom") -> str:
     фразы строятся так, чтобы они не понадобились)."""
     if n < 0:
         return "минус " + words(-n, gender, case)
+    for size, forms in ((10**9, ("миллиард", "миллиарда", "миллиардов")), (10**6, ("миллион", "миллиона", "миллионов"))):
+        if n >= size:
+            big, rest = divmod(n, size)
+            t = forms[0] if big == 1 else f"{words(big)} {plural(big, *forms)}"
+            return t if rest == 0 else t + " " + words(rest, gender, case)
     if n >= 1000:
         thousands, rest = divmod(n, 1000)
         t = "тысяча" if thousands == 1 else words(thousands, "f", "nom") + " " + plural(

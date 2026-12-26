@@ -8,6 +8,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from . import crypto, fiat
 from .numbers import ORDINAL_GEN, tokens_with_numbers
 
 
@@ -264,6 +265,15 @@ def parse(text: str, now: datetime) -> Parsed | None:
 
     if _has(toks, "погод", "градус", "температур"):
         return Parsed("weather", {"when": _weather_when(toks), "city": _city(toks)})
+
+    # «Какой курс биткоина», «сколько стоит эфир в рублях»
+    coins = crypto.find(text)
+    if coins:
+        return Parsed("crypto", coins)
+    # «Курс доллара», «сто долларов в рублях»
+    rate = fiat.find(text)
+    if rate:
+        return Parsed("fiat", rate)
 
     joined = " ".join(str(t) for t in toks)
     if "который час" in joined or "сколько времени" in joined or "сколько сейчас времени" in joined \

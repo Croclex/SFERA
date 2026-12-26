@@ -4,7 +4,7 @@
 
 from datetime import datetime, timedelta
 
-from . import weather, weather_text
+from . import crypto, fiat, weather, weather_text
 from .numbers import with_unit, words
 from .rules import Parsed
 
@@ -111,6 +111,10 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
         return "Таймер отменён."
     if i == "weather":
         return weather_reply(s.get("city"), s.get("when", "today"), default_city)
+    if i == "crypto":
+        return crypto.reply(s)
+    if i == "fiat":
+        return fiat.reply(s)
     if i == "time":
         return f"Сейчас {clock_words(now.hour, now.minute, 'nom')}."
     if i == "date":

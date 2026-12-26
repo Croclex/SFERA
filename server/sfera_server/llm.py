@@ -22,8 +22,13 @@ delay_seconds вместо hour/minute. «утра/дня/вечера/ночи�
 - timer_set: таймер. seconds — длительность.
 - reminder_set: напоминание. text — о чём напомнить, hour/minute или delay_seconds.
 - weather: погода. city — город в именительном падеже или null; when: now, today, tomorrow, after_tomorrow.
+- crypto: только вопрос, сколько криптовалюта стоит сейчас. coin — тикер латиницей (BTC, ETH, PEPE), \
+coin_name — название по-русски в именительном падеже, currency — usd, eur, rub, gel, uah или try, по умолчанию usd.
+- fiat: курс обычной валюты сейчас или перевод суммы (сам курс не называй). currency_from — код ISO (USD, RUB), \
+currency — в какую валюту, если названа, иначе null, amount — сумма или null.
 - music_play: включить музыку. query — что именно.
-- answer: любой другой вопрос или просьба. answer — короткий ответ по-русски, одно-два предложения, \
+- answer: любой другой вопрос или просьба, в том числе о криптовалютах: цена в прошлые годы, прогноз, \
+стоит ли покупать, кто придумал. answer — короткий ответ по-русски, одно-два предложения, \
 без цифр (числа словами), без латиницы, без списков и разметки.
 - none: фраза бессмысленна или обрывается.
 
@@ -35,7 +40,8 @@ SCHEMA = {
     "type": "object",
     "properties": {
         "intent": {"type": "string",
-                   "enum": ["alarm_set", "timer_set", "reminder_set", "weather", "music_play", "answer", "none"]},
+                   "enum": ["alarm_set", "timer_set", "reminder_set", "weather", "crypto", "fiat", "music_play",
+                            "answer", "none"]},
         "hour": {"type": ["integer", "null"]},
         "minute": {"type": ["integer", "null"]},
         "delay_seconds": {"type": ["integer", "null"]},
@@ -43,6 +49,11 @@ SCHEMA = {
         "seconds": {"type": ["integer", "null"]},
         "city": {"type": ["string", "null"]},
         "when": {"type": ["string", "null"]},
+        "coin": {"type": ["string", "null"]},
+        "coin_name": {"type": ["string", "null"]},
+        "currency": {"type": ["string", "null"]},
+        "currency_from": {"type": ["string", "null"]},
+        "amount": {"type": ["number", "null"]},
         "query": {"type": ["string", "null"]},
         "text": {"type": ["string", "null"]},
         "answer": {"type": ["string", "null"]},
@@ -164,6 +175,15 @@ def to_parsed(j: dict, now: datetime) -> Parsed:
     if intent == "weather":
         when = j.get("when") if j.get("when") in ("now", "today", "tomorrow", "after_tomorrow") else "today"
         return Parsed("weather", {"when": when, "city": (j.get("city") or None)})
+    if intent == "crypto" and (j.get("coin") or "").strip():
+        return Parsed("crypto", {"coin": j["coin"].strip(), "name": j.get("coin_name") or "",
+                                 "currency": (j.get("currency") or "usd").lower()})
+    if intent == "fiat" and (j.get("currency_from") or "").strip():
+        amount = j.get("amount")
+        ok = isinstance(amount, (int, float)) and 0 < amount < 1e12 and amount != 1
+        return Parsed("fiat", {"from": [j["currency_from"].strip().lower()],
+                               "to": (j.get("currency") or "").strip().lower() or None,
+                               "amount": round(amount, 1) or None if ok else None})
     if intent == "music_play":
         return Parsed("music_play", {"query": j.get("query") or ""})
     if intent == "answer" and (j.get("answer") or "").strip():
