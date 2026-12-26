@@ -182,6 +182,9 @@
 // голосом (фрагменты n0…n9). WPA2 требует не меньше 8 символов
 #define SETUP_AP_SSID "SFERA-setup"
 #define SETUP_AP_PASS_LEN 8
+// Паузы, когда колонка диктует пароль: после цифры и после четвёрки цифр, мс
+#define SETUP_DIGIT_PAUSE_MS 500
+#define SETUP_GROUP_PAUSE_MS 1200
 // Включиться самой, если нет Wi-Fi дольше этого, мс
 #define SETUP_AUTO_AFTER_MS 30000
 // Выключиться, если Wi-Fi работает и страницу не открывали столько мс

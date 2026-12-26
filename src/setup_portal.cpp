@@ -25,6 +25,7 @@ uint32_t s_savedAt = 0;       // когда сохранили новую сет
 uint32_t s_stopAt = 0;        // выключить точку доступа в этот момент (0 — нет)
 String s_savedSsid;
 char s_pass[SETUP_AP_PASS_LEN + 1] = "";  // пароль точки доступа, новый при каждом start()
+bool s_dictating = false;                 // звучит пароль
 Led::Mode s_prevLed = Led::Mode::Idle;
 
 String esc(const String &s) {
@@ -88,20 +89,25 @@ bool fromAp() {
   return false;
 }
 
-// «Пароль от сети…», цифры по четыре, «Повторяю», ещё раз. withIntro — сначала
-// «Не могу подключиться…». Очередь звука — 24 места, здесь 21
+// «Пароль от сети…», цифры по четыре, «Повторяю», ещё раз — под запись, с паузами.
+// withIntro — сначала «Не могу подключиться…». Очередь звука — 48 мест, здесь 35
 void speakPassword(bool withIntro) {
   if (!Voice::has("n0")) {  // прошивка новее фрагментов: нужен uploadfs
     Console::printf("[SETUP] нет голосовых цифр (pio run -t uploadfs) — пароль только здесь\n");
     AudioOut::playError();
     return;
   }
+  s_dictating = true;
   if (withIntro) Voice::say("setup_net");
   Voice::say("setup_pass");
   for (int k = 0; k < 2; k++) {
-    if (k) Voice::say("setup_again");
+    AudioOut::tone(0, SETUP_DIGIT_PAUSE_MS);
+    if (k) {
+      Voice::say("setup_again");
+      AudioOut::tone(0, SETUP_DIGIT_PAUSE_MS);
+    }
     for (int i = 0; i < SETUP_AP_PASS_LEN; i++) {
-      if (i && i % 4 == 0) AudioOut::tone(0, 350);
+      if (i) AudioOut::tone(0, i % 4 ? SETUP_DIGIT_PAUSE_MS : SETUP_GROUP_PAUSE_MS);
       const char id[] = {'n', s_pass[i], 0};
       Voice::say(id);
     }
@@ -276,6 +282,8 @@ bool Portal::sayPassword() {
   return true;
 }
 
+bool Portal::dictating() { return s_dictating && AudioOut::isBusy(); }
+
 void Portal::stop() {
   if (!s_active) return;
   Console::printf("[SETUP] выключаю точку доступа\n");
@@ -293,6 +301,7 @@ void Portal::update(uint32_t) {
   // Своё «сейчас»: отметки времени ставятся и внутри loop() (команда `setup`,
   // страница) — с переданным в начале цикла now разность ушла бы в минус
   const uint32_t now = millis();
+  if (!AudioOut::isBusy()) s_dictating = false;
   const bool connected = WiFi.status() == WL_CONNECTED;
   if (connected) s_offlineSince = 0;
   else if (!s_offlineSince) s_offlineSince = now ? now : 1;

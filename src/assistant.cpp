@@ -230,7 +230,10 @@ void handle(const DetectionEvent &ev, uint32_t now) {
   // а лишний «Стоп» безобиден. Без AEC модель поверх своего голоса не слышит
   // ничего (0 из 8) — тогда всё как раньше
   if (!ev.simulated && AudioOut::isBusy() && Aec::enabled() && !Alarms::ringing()) {
-    if (!strcmp(ev.label, "stop")) {
+    // Диктовку пароля «Стоп» не прерывает: живая проверка — на «Пароль от сети
+    // Сфера сетап» модель услышала «Стоп» 1,00 в голосе самой колонки, и пароль
+    // оборвался. Перебить можно словами «Привет, Сфера»
+    if (!strcmp(ev.label, "stop") && !Portal::dictating()) {
       Console::printf("[ASR] «Стоп» %.2f поверх звука колонки → замолкаю\n", ev.confidence);
       runCommand(Commands::find(ev.label), ev);
       return;

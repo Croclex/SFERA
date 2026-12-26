@@ -275,7 +275,7 @@ bool enqueue(const Item &it) {
 }  // namespace
 
 bool AudioOut::begin() {
-  s_queue = xQueueCreate(24, sizeof(Item));
+  s_queue = xQueueCreate(48, sizeof(Item));
   if (!LittleFS.begin(false)) {
     Console::printf("[SPK] LittleFS не смонтирован: голосовых ответов не будет (pio run -t uploadfs)\n");
   }

@@ -22,4 +22,6 @@ void stop();
 bool active();
 // Повторить пароль голосом. false — точка выключена или телефон уже подключён
 bool sayPassword();
+// Сейчас колонка диктует пароль
+bool dictating();
 }  // namespace Portal
