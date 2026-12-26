@@ -81,7 +81,7 @@ def _load() -> None:
     print(f"[SFERA] версия {__version__}, модели загружены за {time.time() - t0:.0f} с: STT {CONFIG.stt_model}, TTS "
           f"{CONFIG.tts_speaker}, LLM {CONFIG.llm_model if llm else 'выключена'}"
           f"{'' if not llm or llm.available() else ' (недоступна: ' + CONFIG.llm_url + ')'}"
-          f"{', облако ' + CONFIG.cloud_model if _models['cloud'] and CONFIG.cloud_model else ''}", flush=True)
+          f"{', облако ' + CONFIG.cloud_model if _cloud_llm() else ''}", flush=True)
     BOT.configure(CONFIG.tg_token, CONFIG.tg_admin)
     if llm:
         # Модель — в память сразу, в фоне: сервер отвечает на команды по
@@ -92,6 +92,11 @@ def _load() -> None:
 def _local_llm():
     """Локальная модель (Ollama) или None, если её выключили на странице настроек."""
     return _models.get("llm") if CONFIG.llm_enabled else None
+
+
+def _cloud_llm():
+    """Облачная модель (Gemini) или None: нет ключа, не выбрана или выключена."""
+    return _models.get("cloud") if CONFIG.cloud_enabled and CONFIG.cloud_model else None
 
 
 def _warm_llm() -> None:
@@ -195,17 +200,17 @@ _llm_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm")
 
 
 def ask_llm(text: str, timing: dict) -> Parsed | None:
-    """Сначала облачная модель (если выбрана). Молчит дольше cloud_hedge
+    """Сначала облачная модель (если включена). Молчит дольше cloud_hedge
     (бесплатный Gemini иногда зависает на 10+ с) или ответила ошибкой —
     спрашивается и локальная, ответ берётся от первой ответившей; опоздавшая
     доработает в фоне впустую. timing["llm"] — всё время LLM (его показывает
     колонка), llm_cloud — время облака, если оно успело ответить."""
     from .llm import to_parsed
-    cloud, llm = _models.get("cloud"), _local_llm()
+    cloud, llm = _cloud_llm(), _local_llm()
     history = DIALOG.history()
     now = CONFIG.now()
     t0 = time.time()
-    if not (cloud and CONFIG.cloud_model):
+    if not cloud:
         if not llm:
             return None
         parsed = llm.parse(text, now, history)
@@ -524,7 +529,7 @@ def _settings_view() -> tuple[dict, dict]:
     options = {"tts_speaker": runtime.SPEAKERS, "stt_model": runtime.STT_MODELS,
                "llm_model": llm.models() if llm else [], "cloud_model": cloud.models() if cloud else [],
                "tz": runtime.TZ_SUGGESTIONS}
-    return runtime.current(), options
+    return {**runtime.current(), "cloud_enabled": bool(_cloud_llm())}, options
 
 
 @app.get("/v1/settings")
@@ -557,7 +562,7 @@ def _reload_stt(name: str) -> None:
 
 SETTING_NAMES = {"city": "город", "tz": "часовой пояс", "tts_speaker": "голос", "llm_model": "модель LLM",
                  "cloud_model": "облачная модель", "stt_model": "распознавание речи",
-                 "llm_enabled": "локальная модель"}
+                 "llm_enabled": "локальная модель", "cloud_enabled": "облачная модель"}
 
 
 def _unload_llm() -> None:
@@ -571,8 +576,11 @@ def apply_settings(new: dict) -> list[str]:
     названия изменённых; ValueError — что не так."""
     flags = {k: new[k] for k in runtime.FLAGS if new.get(k) is not None}
     if not all(isinstance(v, bool) for v in flags.values()):
-        raise ValueError("включение локальной модели — true или false")
+        raise ValueError("включение модели — true или false")
     new = {k: str(v).strip() for k, v in new.items() if k in runtime.EDITABLE and v is not None} | flags
+    if new.get("cloud_model") == "":  # «не использовать» — это выключить, а выбор помнить
+        del new["cloud_model"]
+        new["cloud_enabled"] = False
     llm, cloud = _models.get("llm"), _models.get("cloud")
     if "city" in new and not new["city"]:
         raise ValueError("пустой город")
@@ -584,18 +592,22 @@ def apply_settings(new: dict) -> list[str]:
         raise ValueError(f"нет модели распознавания «{new['stt_model']}»")
     if "llm_model" in new and new["llm_model"] != CONFIG.llm_model and (not llm or new["llm_model"] not in llm.models()):
         raise ValueError(f"модель «{new['llm_model']}» не скачана в Ollama (ollama pull …)")
-    if new.get("cloud_model") and new["cloud_model"] != CONFIG.cloud_model:
+    name = new.get("cloud_model", CONFIG.cloud_model)
+    if name != CONFIG.cloud_model or (new.get("cloud_enabled") and not _cloud_llm()):
         if not cloud:
             raise ValueError("нет ключа Gemini: задайте SFERA_GEMINI_KEY в server/.env")
-        if new["cloud_model"] not in cloud.models():
-            raise ValueError(f"нет облачной модели «{new['cloud_model']}»")
+        if not name:
+            raise ValueError("облачная модель не выбрана")
+        if name not in cloud.models():
+            raise ValueError(f"нет облачной модели «{name}»")
         # Google показывает в списке и модели, недоступные по этому ключу:
         # без проверки сервер молча отвечал бы локальной моделью
-        err = cloud.check(new["cloud_model"])
+        err = cloud.check(name)
         if err:
-            raise ValueError(f"модель «{new['cloud_model']}» не отвечает — {err}")
+            raise ValueError(f"модель «{name}» не отвечает — {err}")
 
-    changed = [k for k, v in new.items() if v != getattr(CONFIG, k)]
+    now = {**runtime.current(), "cloud_enabled": bool(_cloud_llm())}
+    changed = [k for k, v in new.items() if v != now[k]]
     for k in changed:
         setattr(CONFIG, k, new[k])
     if "tts_speaker" in changed:
@@ -617,7 +629,7 @@ def apply_settings(new: dict) -> list[str]:
     if changed:
         runtime.save()
         print(f"[SFERA] настройки изменены: {', '.join(f'{k}={getattr(CONFIG, k)}' for k in changed)}", flush=True)
-    return [SETTING_NAMES[k] for k in changed]
+    return list(dict.fromkeys(SETTING_NAMES[k] for k in changed))
 
 
 def _telegram_values(body: dict) -> tuple[str, int]:
@@ -654,7 +666,8 @@ def _apply_telegram(token: str, admin: int) -> list[str]:
 
 @app.post("/v1/settings")
 def set_settings(body: dict = Body(...)) -> dict:
-    """Частичное обновление: city, tz, tts_speaker, llm_enabled, llm_model, cloud_model, stt_model,
+    """Частичное обновление: city, tz, tts_speaker, llm_enabled, llm_model,
+    cloud_enabled, cloud_model, stt_model,
     tg_token (tg_token_clear), tg_admin."""
     try:
         token, admin = _telegram_values(body)
@@ -695,5 +708,5 @@ def health(request: Request) -> dict:
         return {"ok": bool(_models), "version": __version__}
     llm = _local_llm()
     return {"ok": bool(_models), "version": __version__, "stt": CONFIG.stt_model, "llm": bool(llm and llm.available()),
-            "cloud": CONFIG.cloud_model if _models.get("cloud") else "",
+            "cloud": CONFIG.cloud_model if _cloud_llm() else "",
             "tts": CONFIG.tts_speaker, "tz": CONFIG.tz, "city": CONFIG.city}

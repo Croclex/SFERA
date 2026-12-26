@@ -38,10 +38,12 @@ class Config:
     llm_timeout: float = float(_env("SFERA_LLM_TIMEOUT", "30"))
     llm_keep_alive: str = _env("SFERA_LLM_KEEP_ALIVE", "24h")
     # Облачная LLM (Google Gemini, cloud.py): ключ из AI Studio и модель.
-    # Модель пустая — облако не используется. Выбранная модель отвечает
+    # Модель пустая или выключена на странице /settings — облако не
+    # используется. Включённая отвечает
     # первой, локальная из Ollama — если облако не ответило
     gemini_key: str = _env("SFERA_GEMINI_KEY", "")
     cloud_model: str = _env("SFERA_CLOUD_MODEL", "")
+    cloud_enabled: bool = True
     cloud_timeout: float = float(_env("SFERA_CLOUD_TIMEOUT", "10"))
     # Облако молчит дольше стольких секунд — параллельно спрашивается
     # локальная модель, ответ берётся от той, что ответит первой

@@ -31,7 +31,7 @@ ADMIN = 4242
 @pytest.fixture
 def bot(monkeypatch):
     values = {"city": "Батуми", "tz": "Asia/Tbilisi", "tts_speaker": "xenia", "stt_model": "small",
-              "llm_model": "gemma4:12b", "cloud_model": ""}
+              "llm_model": "gemma4:12b", "cloud_model": "", "llm_enabled": True, "cloud_enabled": False}
     options = {"tts_speaker": ["xenia", "baya"], "stt_model": ["small", "medium"]}
 
     def settings_set(new):
@@ -82,9 +82,9 @@ def test_set_without_value_shows_options(bot):
 
 
 def test_set_cloud_off(bot):
-    bot.values["cloud_model"] = "gemini-2.5-flash"
+    bot.values.update(cloud_model="gemini-2.5-flash", cloud_enabled=True)
     bot.handle(ADMIN, "/set облако нет")
-    assert bot.values["cloud_model"] == ""
+    assert bot.values["cloud_model"] == "gemini-2.5-flash" and bot.values["cloud_enabled"] is False
 
 
 def test_set_unknown_name_shows_help(bot):

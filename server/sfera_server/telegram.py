@@ -49,6 +49,8 @@ SET_NAMES = {"city": "город", "tz": "пояс", "tts_speaker": "голос"
              "llm_model": "llm", "cloud_model": "облако"}
 OFF_WORDS = ("нет", "выкл", "выключить", "off", "none", "-")
 ON_WORDS = ("да", "вкл", "включить", "on")
+# Модели с выключателем: настройка → (флаг, название)
+SWITCHES = {"llm_model": ("llm_enabled", "локальная модель"), "cloud_model": ("cloud_enabled", "облачная модель")}
 # /aec <действие>
 AEC_ACTIONS = {"замер": "cal", "замерить": "cal", "cal": "cal", "калибровка": "cal",
                "вкл": "on", "включить": "on", "on": "on", "выкл": "off", "выключить": "off", "off": "off",
@@ -306,7 +308,7 @@ class Bot:
         lines = ["Настройки Сферы:"]
         for k, title in TITLES.items():
             v = values.get(k) or ("не используется" if k == "cloud_model" else "—")
-            if k == "llm_model" and values.get("llm_enabled") is False:
+            if k in SWITCHES and values.get(k) and values.get(SWITCHES[k][0]) is False:
                 v += " — выключена"
             lines.append(f"• {title}: {v}  (/set {SET_NAMES[k]} …)")
         return "\n".join(lines)
@@ -321,20 +323,25 @@ class Bot:
         if not value:
             hint = ", ".join(options.get(key) or []) or "любое значение"
             return f"{TITLES[key]} сейчас: {values.get(key) or '—'}\nВарианты: {hint}\nПример: /set {SET_NAMES[key]} …"
-        if key == "llm_model" and value.lower() in OFF_WORDS + ON_WORDS:
+        new = {key: value}
+        if key in SWITCHES and value.lower() in OFF_WORDS + ON_WORDS:
+            flag, title = SWITCHES[key]
             on = value.lower() in ON_WORDS
             state = "включена" if on else "выключена"
-            changed = self.settings_set({"llm_enabled": on})
-            return f"Готово: локальная модель {state}." if changed else f"Локальная модель уже {state}."
-        if key == "cloud_model" and value.lower() in OFF_WORDS:
-            value = ""
+            try:
+                changed = self.settings_set({flag: on})
+            except ValueError as e:
+                return f"Не получилось: {e}"
+            return f"Готово: {title} {state}." if changed else f"{title.capitalize()} уже {state}."
+        if key == "cloud_model":  # выбрали облачную — значит, и включили
+            new["cloud_enabled"] = True
         try:
-            changed = self.settings_set({key: value})
+            changed = self.settings_set(new)
         except ValueError as e:
             return f"Не получилось: {e}"
         if not changed:
-            return f"{TITLES[key]} уже {value or 'не используется'}."
-        return f"Готово: {TITLES[key].lower()} — {value or 'не используется'}."
+            return f"{TITLES[key]} уже {value}."
+        return f"Готово: {TITLES[key].lower()} — {value}."
 
     def _set_help(self) -> str:
         return ("Как менять настройки: /set <что> <значение>\n"
@@ -343,7 +350,7 @@ class Bot:
                 "• /set голос baya\n"
                 "• /set распознавание medium\n"
                 "• /set llm gemma4:12b  (или /set llm выкл, /set llm вкл)\n"
-                "• /set облако gemini-2.5-flash  (или /set облако нет)\n\n"
+                "• /set облако gemini-2.5-flash  (или /set облако выкл, /set облако вкл)\n\n"
                 "Варианты для любой настройки: /set голос — без значения.")
 
     # --- Колонка ---------------------------------------------------------------

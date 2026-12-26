@@ -36,6 +36,7 @@ button:disabled{opacity:.55}
 .switch input::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .2s}
 .switch input:checked{background:var(--accent)}
 .switch input:checked::after{transform:translateX(20px)}
+.switch input:disabled{opacity:.55;cursor:default}
 .switch input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 select:disabled{opacity:.55}
 #save{width:100%;margin-top:4px}
@@ -98,10 +99,10 @@ select:disabled{opacity:.55}
     <label for="llmon" class="switch"><span data-i18n>Локальная модель <small>(Ollama)</small></span><input id="llmon" type="checkbox" role="switch"></label>
     <select id="llm" aria-label="Ollama"></select>
     <p class="hint" data-i18n>Отвечает на свободные вопросы. Загружается за 10–20 с; выключенная выгружается и освобождает память MiniPC.</p>
+    <label for="cloudon" class="switch"><span data-i18n>Облачная модель <small>(Google Gemini)</small></span><input id="cloudon" type="checkbox" role="switch"></label>
+    <select id="cloud" aria-label="Google Gemini"></select>
+    <p class="hint" id="cloudhint" data-i18n>Если включена, отвечает первой; не ответила (нет сети, кончился бесплатный лимит) — отвечает локальная, если включена. В облако уходят фраза и недавний разговор.</p>
     <p class="hint bad" id="nollm" data-i18n hidden>Обе модели выключены: колонка поймёт только команды по правилам, а на свободные вопросы ответит «Не поняла».</p>
-    <label for="cloud" data-i18n>Облачная модель <small>(Google Gemini)</small></label>
-    <select id="cloud"></select>
-    <p class="hint" id="cloudhint" data-i18n>Если выбрана, отвечает первой; не ответила (нет сети, кончился бесплатный лимит) — отвечает локальная, если включена. В облако уходят фраза и недавний разговор.</p>
     <label for="stt" data-i18n>Распознавание речи <small>(Whisper)</small></label>
     <select id="stt"></select>
     <p class="hint" data-i18n>Крупнее — точнее, но медленнее. Смена модели — до минуты (скачивание при первом выборе).</p>
@@ -161,7 +162,7 @@ const EN = {
 "Обе модели выключены: колонка поймёт только команды по правилам, а на свободные вопросы ответит «Не поняла».": "Both models are off: the speaker will understand only rule-based commands and answer “Не поняла” (didn’t understand) to open questions.",
 "Отвечает на свободные вопросы. Загружается за 10–20 с; выключенная выгружается и освобождает память MiniPC.": "Answers open questions. Loads in 10–20 s; when off, it is unloaded and frees the MiniPC’s memory.",
 "Облачная модель <small>(Google Gemini)</small>": "Cloud model <small>(Google Gemini)</small>",
-"Если выбрана, отвечает первой; не ответила (нет сети, кончился бесплатный лимит) — отвечает локальная, если включена. В облако уходят фраза и недавний разговор.": "If selected, it answers first; if it fails (no network, free quota used up), the local model answers, if it is on. The phrase and recent conversation are sent to the cloud.",
+"Если включена, отвечает первой; не ответила (нет сети, кончился бесплатный лимит) — отвечает локальная, если включена. В облако уходят фраза и недавний разговор.": "When on, it answers first; if it fails (no network, free quota used up), the local model answers, if it is on. The phrase and recent conversation are sent to the cloud.",
 "Распознавание речи <small>(Whisper)</small>": "Speech recognition <small>(Whisper)</small>",
 "Крупнее — точнее, но медленнее. Смена модели — до минуты (скачивание при первом выборе).": "Larger is more accurate but slower. Switching takes up to a minute (download on first use).",
 "Бот Telegram <small>(токен от @BotFather)</small>": "Telegram bot <small>(token from @BotFather)</small>",
@@ -240,8 +241,10 @@ async function load() {
   fill($('llm'), j.options.llm_model, j.values.llm_model);
   $('llmon').checked = j.values.llm_enabled;
   fill($('stt'), j.options.stt_model, j.values.stt_model);
-  fill($('cloud'), ['', ...j.options.cloud_model], j.values.cloud_model);
-  $('cloud').disabled = !j.cloud_key && !j.values.cloud_model;
+  const clouds = j.options.cloud_model;  // ещё не выбирали — предложить быструю
+  fill($('cloud'), clouds, j.values.cloud_model || clouds.filter(m => m.endsWith('flash-lite')).pop() || clouds[0]);
+  $('cloudon').checked = j.values.cloud_enabled;
+  $('cloudon').disabled = !j.cloud_key;
   llmState();
   $('tgtoken').value = '';
   $('tgclear').hidden = !j.telegram.token_set;
@@ -253,16 +256,16 @@ async function load() {
 
 function llmState() {
   $('llm').disabled = !$('llmon').checked;
-  $('nollm').hidden = $('llmon').checked || !!$('cloud').value;
+  $('cloud').disabled = !$('cloudon').checked;
+  $('nollm').hidden = $('llmon').checked || $('cloudon').checked;
 }
-$('llmon').onchange = $('cloud').onchange = llmState;
+$('llmon').onchange = $('cloudon').onchange = llmState;
 
 // Тексты, которые зависят от ответа сервера (и от языка)
 let lastSettings = null;
 function settingsTexts() {
   const j = lastSettings;
   if (!j) return;
-  $('cloud').options[0].textContent = tr('— не использовать —', '— don’t use —');
   if (!j.cloud_key) $('cloudhint').textContent = tr('Нужен ключ из Google AI Studio: SFERA_GEMINI_KEY в server/.env, затем перезапуск сервера.',
                                                     'Needs a Google AI Studio key: SFERA_GEMINI_KEY in server/.env, then restart the server.');
   $('tgtoken').placeholder = j.telegram.token_set ? tr('задан — введите новый, чтобы заменить', 'set — enter a new one to replace') : '123456789:AA…';
@@ -287,7 +290,8 @@ $('form').onsubmit = async e => {
   e.preventDefault();
   $('save').disabled = true; $('msg').textContent = tr('Сохраняю…', 'Saving…'); $('msg').className = '';
   const body = {city: $('city').value.trim(), tz: $('tz').value.trim(), tts_speaker: $('voice').value,
-                llm_enabled: $('llmon').checked, llm_model: $('llm').value, cloud_model: $('cloud').value, stt_model: $('stt').value,
+                llm_enabled: $('llmon').checked, llm_model: $('llm').value, cloud_enabled: $('cloudon').checked,
+                cloud_model: $('cloudon').checked ? $('cloud').value : undefined, stt_model: $('stt').value,
                 tg_token: $('tgtoken').value.trim(), tg_admin: $('tgadmin').value.trim()};
   try {
     const j = await (await api('/v1/settings', {method: 'POST', body: JSON.stringify(body)})).json();

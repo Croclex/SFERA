@@ -13,7 +13,7 @@ from . import radio
 from .config import CONFIG
 
 EDITABLE = ("city", "tz", "tts_speaker", "llm_model", "cloud_model", "stt_model")
-FLAGS = ("llm_enabled",)  # да / нет
+FLAGS = ("llm_enabled", "cloud_enabled")  # да / нет
 SPEAKERS = ["xenia", "baya", "kseniya", "aidar", "eugene"]
 STT_MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo"]
 TZ_SUGGESTIONS = ["Asia/Tbilisi", "Europe/Moscow", "Europe/Kaliningrad", "Europe/Samara", "Asia/Yekaterinburg",
@@ -37,7 +37,7 @@ def load() -> None:
     except (OSError, ValueError):
         return
     for k in EDITABLE:
-        # cloud_model может быть пустой строкой: облако выключено со страницы
+        # cloud_model может быть пустой строкой: облачную ещё не выбирали
         if isinstance(data.get(k), str) and (data[k].strip() or k == "cloud_model"):
             setattr(CONFIG, k, data[k].strip())
     for k in FLAGS:

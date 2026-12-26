@@ -148,6 +148,7 @@ def setup(monkeypatch):
     def make(cloud_reply, cloud_model="gemini-2.5-flash", cloud_delay=0.0, local_delay=0.0):
         monkeypatch.setattr(server.CONFIG, "key", "")
         monkeypatch.setattr(server.CONFIG, "cloud_model", cloud_model)
+        monkeypatch.setattr(server.CONFIG, "cloud_enabled", True)
         monkeypatch.setattr(server.CONFIG, "cloud_hedge", 0.1)
         c, llm = FakeCloud(cloud_reply, cloud_delay), FakeLlm(local_delay)
         monkeypatch.setattr(server, "_models", {"tts": FakeTts(), "stt": None, "llm": llm, "cloud": c})
@@ -208,10 +209,45 @@ def test_settings_offer_and_validate_cloud_models(setup, monkeypatch, tmp_path):
     assert r.status_code == 400 and "no longer available" in r.json()["detail"]
     assert server.CONFIG.cloud_model == ""
     r = client.post("/v1/settings", json={"cloud_model": "gemini-2.5-flash"}).json()
-    assert r["values"]["cloud_model"] == "gemini-2.5-flash"
-    r = client.post("/v1/settings", json={"cloud_model": ""}).json()  # «не использовать»
-    assert r["values"]["cloud_model"] == ""
-    assert json.loads((tmp_path / "settings.json").read_text())["cloud_model"] == ""
+    assert r["values"]["cloud_model"] == "gemini-2.5-flash" and r["values"]["cloud_enabled"] is True
+
+
+def test_cloud_model_switch(setup, monkeypatch, tmp_path):
+    from sfera_server import runtime
+    client, c, llm = setup({"intent": "answer", "answer": "Из облака."}, cloud_model="")
+    monkeypatch.setattr(server.CONFIG, "models_dir", str(tmp_path))
+
+    def post(**kw):
+        return client.post("/v1/settings", json=kw)
+
+    assert client.get("/v1/settings").json()["values"]["cloud_enabled"] is False  # не выбрана
+    assert post(cloud_enabled=False).json()["changed"] == []
+    assert post(cloud_enabled=True).status_code == 400  # включать нечего
+    assert post(cloud_enabled=True, cloud_model="gemini-2.5-flash").json()["changed"] == ["облачная модель"]
+    # выключили — выбор остаётся, отвечает локальная
+    j = post(cloud_enabled=False).json()
+    assert j["values"]["cloud_enabled"] is False and j["values"]["cloud_model"] == "gemini-2.5-flash"
+    assert client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()["reply"] == "Локально."
+    assert c.calls == [] and client.get("/v1/settings").json()["values"]["cloud_enabled"] is False
+    # после перезапуска сервера остаётся выключенной
+    server.CONFIG.cloud_enabled = True
+    runtime.load()
+    assert server.CONFIG.cloud_enabled is False
+    # бот: включить прежнюю, выключить, выбрать (и тем самым включить)
+    assert server.BOT._set("облако вкл") == "Готово: облачная модель включена."
+    assert client.post("/v1/text", json={"text": "кто такой Эйнштейн"}).json()["reply"] == "Из облака."
+    assert server.BOT._set("облако нет") == "Готово: облачная модель выключена."
+    assert "gemini-2.5-flash — выключена" in server.BOT._settings()
+    assert server.BOT._set("облако gemini-2.5-flash") == "Готово: облачная модель — gemini-2.5-flash."
+    assert client.get("/v1/settings").json()["values"]["cloud_enabled"] is True
+    # прежнее «не использовать» (пустая модель) тоже выключает
+    assert post(cloud_model="").json()["values"]["cloud_model"] == "gemini-2.5-flash"
+    assert server.CONFIG.cloud_enabled is False
+    # модель перестала отвечать, пока была выключена, — сказать при включении
+    monkeypatch.setattr(server.CONFIG, "cloud_model", "gemini-old")
+    assert "no longer available" in post(cloud_enabled=True).json()["detail"]
+    monkeypatch.setitem(server._models, "cloud", None)
+    assert "SFERA_GEMINI_KEY" in post(cloud_enabled=True).json()["detail"]
 
 
 def test_unavailable_model_is_hidden_after_404(monkeypatch):
