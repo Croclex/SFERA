@@ -11,7 +11,7 @@
   2. «стоп», AEC вкл — на каждый ответ по подсказке скажите «Стоп»;
   3. «стоп», AEC выкл — то же без подавления эха.
 
-    python3 tools/stop_over_sound_test.py [--port …] [--vol 6] [--n 8]
+    python3 tools/stop_over_sound_test.py [--port …] [--vol 10] [--n 8]
 """
 import argparse
 import random
@@ -38,7 +38,7 @@ QUESTIONS = [
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", default="/dev/cu.usbmodem5A4E1133661")
-ap.add_argument("--vol", type=int, default=6)
+ap.add_argument("--vol", type=int, default=10)
 ap.add_argument("--n", type=int, default=8, help="ответов в раундах «стоп»")
 ap.add_argument("--quiet-n", type=int, default=5, help="ответов в раунде «тишина»")
 ap.add_argument("--interrupt", action="store_true",

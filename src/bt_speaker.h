@@ -32,6 +32,9 @@ Start power(bool on);
 // или VOL− (< 0), их делает update(). Колонка выключена — ничего не нажимает.
 // Нужны провода VOL+, VOL− и MODE; POWER не нужен
 void changeVolume(int steps);
+// Выставить колонке уровень SFERA (шагов поровну): убавить до нуля и прибавить.
+// Настоящей громкости колонки плата не видит. После включения колонки — сама
+void alignVolume();
 void setSync(bool on);
 
 // Нажать кнопку на ms (1…BT_PRESS_MAX_MS) без проверок — `bt press`.

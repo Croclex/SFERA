@@ -7,7 +7,7 @@
 ложных срабатываний было в тишине между фразами (их не отличить от
 настоящих — смотрите время). Лог целиком — в ml/exports/aec_live_<время>.log.
 
-    python3 tools/aec_live_test.py [--port …] [--vol 8] [--round 150] [--n 10]
+    python3 tools/aec_live_test.py [--port …] [--vol 13] [--round 150] [--n 10]
 """
 import argparse
 import re
@@ -18,7 +18,7 @@ import serial
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", default="/dev/cu.usbmodem5A4E1133661")
-ap.add_argument("--vol", type=int, default=8)
+ap.add_argument("--vol", type=int, default=13)
 ap.add_argument("--round", type=int, default=150, help="секунд на раунд")
 ap.add_argument("--n", type=int, default=10, help="сколько раз сказать wake word")
 args = ap.parse_args()

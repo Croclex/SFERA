@@ -44,6 +44,22 @@ uint32_t s_deadline = 0;
 bool s_sync = false;
 int s_volPending = 0;    // сколько ещё нажать: > 0 — VOL+, < 0 — VOL−
 uint32_t s_volNext = 0;  // раньше не нажимать
+bool s_zeroing = false;  // убавляем до нуля, потом прибавим до уровня SFERA
+bool s_alignDue = false;  // колонка включилась: выровнять в s_alignAt
+uint32_t s_alignAt = 0;
+
+void cancelVolume() {
+  s_volPending = 0;
+  s_zeroing = s_alignDue = false;
+}
+
+void startAlign(uint32_t now) {
+  // Идущее нажатие доигрывает: pressPin не начнёт новое раньше
+  if (!s_volPending) s_volNext = now;
+  s_volPending = -(VOLUME_STEPS + BT_ALIGN_EXTRA);
+  s_zeroing = true;
+  s_alignDue = false;
+}
 
 void release(void * = nullptr) {
   for (const Pin &p : kPins) setPressed(p, false);
@@ -63,6 +79,12 @@ bool pressPin(BtSpeaker::Button b, uint32_t ms) {
 }
 
 void updateVolume(uint32_t now) {
+  if (s_alignDue && (int32_t)(now - s_alignAt) >= 0) startAlign(now);
+  if (s_zeroing && !s_volPending) {
+    s_zeroing = false;
+    s_volPending = Settings::volume();
+    Console::printf("[BT] выравниваю громкость колонки: %d/%d\n", s_volPending, VOLUME_STEPS);
+  }
   if (!s_volPending || s_pressing || (int32_t)(now - s_volNext) < 0) return;
   const bool up = s_volPending > 0;
   if (!pressPin(up ? BtSpeaker::Button::VolUp : BtSpeaker::Button::VolDown, BT_VOL_PRESS_MS)) return;
@@ -95,17 +117,30 @@ void BtSpeaker::begin() {
   if (esp_timer_create(&args, &s_timer) != ESP_OK) s_timer = nullptr;
   s_wired = Settings::btWired();
   s_sync = Settings::btSync();
-  if (s_wired) s_on = s_raw = senseMv() >= BT_SENSE_ON_MV;
+  // Перезагрузилась только SFERA — громкость колонки прежняя, не выравниваем
+  if (s_wired || s_sync) s_on = s_raw = senseMv() >= BT_SENSE_ON_MV;
 }
 
 void BtSpeaker::setSync(bool on) {
   Settings::setBtSync(on);
   s_sync = on;
-  s_volPending = 0;
+  cancelVolume();
+  s_rawSince = millis();
+  if (on) s_on = s_raw = senseMv() >= BT_SENSE_ON_MV;
+}
+
+void BtSpeaker::alignVolume() {
+  if (!s_sync || s_alignDue) return;  // выровняет сама, уже по новому уровню
+  if (!isOn()) {
+    Console::printf("[BT] колонка выключена — выровняю, когда включится\n");
+    return;
+  }
+  startAlign(millis());
 }
 
 void BtSpeaker::changeVolume(int steps) {
-  if (!s_sync || !steps) return;
+  // Пока выравниваем, уровень возьмётся из настроек, когда дойдём до нуля
+  if (!s_sync || !steps || s_zeroing || s_alignDue) return;
   if (!isOn()) {
     Console::printf("[BT] колонка выключена — её громкость не меняю\n");
     return;
@@ -158,7 +193,7 @@ BtSpeaker::Start BtSpeaker::power(bool on) {
 
 void BtSpeaker::update(uint32_t now) {
   updateVolume(now);
-  if (!s_wired || now - s_lastSense < BT_SENSE_EVERY_MS) return;
+  if ((!s_wired && !s_sync) || now - s_lastSense < BT_SENSE_EVERY_MS) return;
   s_lastSense = now;
   const bool raw = senseMv() >= BT_SENSE_ON_MV;
   if (raw != s_raw) {
@@ -169,6 +204,11 @@ void BtSpeaker::update(uint32_t now) {
   if (s_on != s_raw && now - s_rawSince >= BT_SENSE_STABLE_MS) {
     s_on = s_raw;
     Console::printf("[BT] колонка %s\n", s_on ? "включена" : "выключена");
+    cancelVolume();
+    if (s_on && s_sync) {
+      s_alignDue = true;
+      s_alignAt = now + BT_ALIGN_DELAY_MS;
+    }
   }
   if (!s_waiting || s_pressing) return;
   if (s_on == s_want) {

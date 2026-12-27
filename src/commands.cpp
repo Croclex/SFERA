@@ -39,18 +39,30 @@ static uint32_t cmdDate() {
 }
 
 // --- Громкость ----------------------------------------------------------------
-static int applyVolume(int level, int btSteps) {
+static int applyVolume(int level) {
   level = constrain(level, 1, VOLUME_STEPS);
   if (level != Settings::volume()) {
     Settings::setVolume(level);
     AudioOut::setVolume(level);
   }
-  BtSpeaker::changeVolume(btSteps);
   return level;
 }
 
-int Commands::setVolume(int level) { return applyVolume(level, level - Settings::volume()); }
-int Commands::changeVolume(int steps) { return applyVolume(Settings::volume() + steps, steps); }
+int Commands::setVolume(int level) {
+  level = applyVolume(level);
+  BtSpeaker::alignVolume();
+  return level;
+}
+
+int Commands::changeVolume(int steps) {
+  const int want = Settings::volume() + steps;
+  const int level = applyVolume(want);
+  // Ниже первого шага у SFERA некуда, а у колонки есть ноль: лишнее нажатие
+  // развело бы громкости на шаг. Сверху лишние нажатия не мешают
+  if (want < 1) BtSpeaker::alignVolume();
+  else BtSpeaker::changeVolume(steps);
+  return level;
+}
 
 // Короткий тон на новой громкости — так слышно, что изменилось
 static uint32_t changeVolume(int delta) {

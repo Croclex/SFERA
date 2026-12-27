@@ -8,6 +8,7 @@ void begin();
 
 int volume();  // 1…VOLUME_STEPS
 void setVolume(int step);
+int volumeFromTen(int level);  // шкала 1…10 («громкость пять») → шаг
 
 String wifiSsid();
 String wifiPass();

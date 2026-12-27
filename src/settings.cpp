@@ -11,11 +11,18 @@ Preferences s_prefs;
 void Settings::begin() { s_prefs.begin("sfera", false); }
 
 int Settings::volume() {
-  const int v = s_prefs.getInt("vol", VOLUME_DEFAULT_STEP);
-  return constrain(v, 1, VOLUME_STEPS);
+  // До 16 шагов громкость хранилась в «vol» по шкале 1…10
+  if (!s_prefs.isKey("vol16"))
+    return s_prefs.isKey("vol") ? volumeFromTen(s_prefs.getInt("vol", VOLUME_VOICE_STEPS)) : VOLUME_DEFAULT_STEP;
+  return constrain((int)s_prefs.getInt("vol16", VOLUME_DEFAULT_STEP), 1, VOLUME_STEPS);
 }
 
-void Settings::setVolume(int step) { s_prefs.putInt("vol", constrain(step, 1, VOLUME_STEPS)); }
+void Settings::setVolume(int step) { s_prefs.putInt("vol16", constrain(step, 1, VOLUME_STEPS)); }
+
+int Settings::volumeFromTen(int level) {
+  level = constrain(level, 1, VOLUME_VOICE_STEPS);
+  return (level * VOLUME_STEPS + VOLUME_VOICE_STEPS / 2) / VOLUME_VOICE_STEPS;
+}
 
 // isKey: getString по отсутствующему ключу пишет ошибку NVS в лог
 String Settings::wifiSsid() { return s_prefs.isKey("ssid") ? s_prefs.getString("ssid") : String(); }

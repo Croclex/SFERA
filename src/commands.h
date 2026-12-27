@@ -23,7 +23,7 @@ const Command *find(const char *label);
 void printAll();
 // Громкость SFERA и Bluetooth-колонки вместе. setVolume — уровень
 // 1…VOLUME_STEPS, changeVolume — на steps шагов; возвращают новый уровень.
-// У края changeVolume всё равно меняет колонку: её громкость может отличаться
+// setVolume выравнивает колонку заново: громкость могли поменять на телефоне
 int setVolume(int level);
 int changeVolume(int steps);
 }  // namespace Commands

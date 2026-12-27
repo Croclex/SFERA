@@ -452,9 +452,9 @@ bool apply(const Backend::Result &r) {
     }
     return true;
   }
-  if (!strcmp(i, "volume_set") && r.level >= 1 && r.level <= VOLUME_STEPS) {
-    Commands::setVolume(r.level);
-    Console::printf("[VOL] громкость %d/%d\n", r.level, VOLUME_STEPS);
+  if (!strcmp(i, "volume_set") && r.level >= 1 && r.level <= VOLUME_VOICE_STEPS) {
+    const int now = Commands::setVolume(Settings::volumeFromTen(r.level));
+    Console::printf("[VOL] громкость %d/%d (сказано %d из %d)\n", now, VOLUME_STEPS, r.level, VOLUME_VOICE_STEPS);
   }
   return true;  // погода, время, ответ LLM, «не поняла» — только голос
 }

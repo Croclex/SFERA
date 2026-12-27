@@ -424,7 +424,7 @@ def _player(toks: list) -> Parsed | None:
 
 def _volume_step(toks: list) -> Parsed | None:
     """«Громче», «ещё тише, тише», «громче на два», «убавь звук» → volume_up /
-    volume_down на steps шагов (громкость колонки — шаги 1…10)."""
+    volume_down на steps шагов (у колонки их 16; «громкость пять» — шкала 1…10)."""
     sound = _has(toks, "звук", "громкост")
     up = sum(t in LOUDER for t in toks) or (1 if sound and _has(toks, *VOLUME_UP_VERBS) else 0)
     down = sum(t in QUIETER for t in toks) or (1 if sound and _has(toks, *VOLUME_DOWN_VERBS) else 0)
