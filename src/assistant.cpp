@@ -1,5 +1,7 @@
 #include "assistant.h"
 
+#include <WiFi.h>
+
 #include "aec.h"
 #include "alarms.h"
 #include "audio_out.h"
@@ -49,11 +51,19 @@ bool s_answering = false;
 // После wake word ещё ничего не сделано: промолчать при включённой точке
 // доступа — попросить повторить её пароль
 bool s_onlyWake = false;
+uint32_t s_wakePos = 0;  // позиция звука в этот момент
 
 void enterListening(uint32_t now, uint32_t extraMs = 0) {
   s_state = State::Listening;
   s_deadline = now + extraMs + LISTEN_WINDOW_MS + LISTEN_GRACE_MS;
   Led::setMode(Led::Mode::Listening);
+}
+
+// После wake word что-то сказали (а не ложное срабатывание в шуме). Окна модели,
+// которые задевают сам wake word, не считаем
+bool spokeAfterWake() {
+  const uint32_t from = s_wakePos + 5 * AUDIO_SAMPLE_RATE / 2;  // окно модели 2 с и сигнал
+  return !Detector::isNoise(from, Detector::processedPos());
 }
 
 void enterWaitWake() {
@@ -232,8 +242,9 @@ void handle(const DetectionEvent &ev, uint32_t now) {
   if (!ev.simulated && AudioOut::isBusy() && Aec::enabled() && !Alarms::ringing()) {
     // Диктовку пароля «Стоп» не прерывает: живая проверка — на «Пароль от сети
     // Сфера сетап» модель услышала «Стоп» 1,00 в голосе самой колонки, и пароль
-    // оборвался. Перебить можно словами «Привет, Сфера»
-    if (!strcmp(ev.label, "stop") && !Portal::dictating()) {
+    // оборвался. То же с «Сервер не отвечает. Без него я могу…» («Стоп» 0,86).
+    // Перебить можно словами «Привет, Сфера»
+    if (!strcmp(ev.label, "stop") && !Portal::dictating() && !Commands::sayingOffline()) {
       Console::printf("[ASR] «Стоп» %.2f поверх звука колонки → замолкаю\n", ev.confidence);
       runCommand(Commands::find(ev.label), ev);
       return;
@@ -281,6 +292,7 @@ void handle(const DetectionEvent &ev, uint32_t now) {
       AudioOut::playWake();
       enterListening(now);
       s_onlyWake = true;
+      s_wakePos = Detector::processedPos();
       startPhrase();
     } else {
       Console::printf("[ASR] '%s' %.2f%s проигнорировано: сначала wake word\n", ev.label, ev.confidence, src);
@@ -327,6 +339,12 @@ void handle(const DetectionEvent &ev, uint32_t now) {
         Console::printf("[ASR] '%s' %.2f — решу в конце фразы\n", ev.label, ev.confidence);
         return;
       }
+    }
+    // Запись ещё не началась (связь занята другим запросом), и в тишине модель
+    // услышала «Стоп»: останавливать нечего, а разговор оборвался бы молча
+    if (phraseActive() && p.gen != s_phraseGen && !strcmp(ev.label, "stop") && !Alarms::ringing()) {
+      Console::printf("[ASR] 'stop' %.2f пропущено: запись фразы ещё не началась\n", ev.confidence);
+      return;
     }
     // Сервер есть, а фраза не пишется (запись кончилась тишиной, колонка ждёт
     // ответа на команду): решать по команде не по чему — без записи фразы
@@ -486,7 +504,14 @@ void handleResult(Backend::Result &r, uint32_t now) {
       return;  // окно ожидания закончится само
     }
     Console::printf("[SRV] ошибка: %s\n", r.error);
-    AudioOut::playError();
+    // Во время звонка — только гудок: звонок после непонятой фразы продолжится
+    if (!r.noServer || Alarms::ringing()) {
+      AudioOut::playError();
+      return;
+    }
+    // Дальше не слушаем: под телевизор колонка повторяла бы это без конца
+    Commands::sayOffline();
+    enterWaitWake();
     return;
   }
 
@@ -618,6 +643,10 @@ void Assistant::update(uint32_t now) {
       Alarms::resume();
     } else if (s_onlyWake && !Alarms::ringing() && Portal::sayPassword()) {
       Console::printf("[SETUP] повторяю пароль сети для настройки\n");
+    } else if (s_onlyWake && !Alarms::ringing() && WiFi.status() != WL_CONNECTED && spokeAfterWake()) {
+      // Без Wi-Fi фразы не пишутся: команду модель узнала бы сама
+      Console::printf("[NET] фразу не разобрать: нет Wi-Fi\n");
+      Commands::sayOffline();
     } else {
       // Разбудили во время звонка и ничего не сказали — человек проснулся
       Alarms::stopRinging();

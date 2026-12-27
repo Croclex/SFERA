@@ -26,4 +26,8 @@ void printAll();
 // setVolume выравнивает колонку заново: громкость могли поменять на телефоне
 int setVolume(int level);
 int changeVolume(int steps);
+// «Нет связи с вай-фай» или «Сервер не отвечает» (первый раз — и что плата
+// умеет без него). Возвращает длительность, мс
+uint32_t sayOffline();
+bool sayingOffline();  // эта фраза ещё звучит
 }  // namespace Commands

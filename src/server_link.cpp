@@ -303,6 +303,7 @@ struct Session {
   bool reused = false;  // текущий запрос пошёл по уже открытому соединению
   uint32_t audioLeft = 0;  // байт голоса в ответе, ещё не прочитанных (X-Sfera-Inline)
   uint32_t sentBytes = 0;  // тело запроса по сети
+  bool hung = false;       // последний неудачный запрос дошёл, а ответа не дождались
   bool mulawUp = false, mulawDown = false;  // в каком виде они шли
   String mulawOk[2];  // адрес, который уже ответил голосом в µ-law (новый сервер)
 
@@ -501,6 +502,9 @@ bool accept(Session &ss, int t, String &resp, Result &r) {
 }
 
 void reject(Session &ss, int t, int code, Result &r) {
+  // 502–504 — от Tailscale Funnel: сервер за ним не работает
+  ss.hung = code == HTTPC_ERROR_READ_TIMEOUT;
+  r.noServer = code < 0 || (code >= 502 && code <= 504);
   if (code < 0) snprintf(r.error, sizeof(r.error), "%s: %s", kTargetName[t], HTTPClient::errorToString(code).c_str());
   else if (code == 401) snprintf(r.error, sizeof(r.error), "%s: неверный ключ (server key)", kTargetName[t]);
   else snprintf(r.error, sizeof(r.error), "%s: сервер ответил HTTP %d", kTargetName[t], code);
@@ -510,7 +514,7 @@ void reject(Session &ss, int t, int code, Result &r) {
 // audio — тело запроса это фраза (PCM 16 бит): через интернет она уходит в
 // µ-law, если сервер по этому адресу его уже понимает
 bool post(Session &ss, const char *path, const char *ctype, const uint8_t *data, size_t len, String &resp,
-          Result &r, bool audio = false) {
+          Result &r, bool audio = false, uint32_t timeoutMs = SERVER_TIMEOUT_MS) {
   std::unique_ptr<uint8_t, void (*)(void *)> mulawBody(nullptr, free);
   int targets[2], n;
   order(ss.ep, targets, n);
@@ -538,7 +542,7 @@ bool post(Session &ss, const char *path, const char *ctype, const uint8_t *data,
         code = HTTPC_ERROR_CONNECTION_REFUSED;
         break;
       }
-      ss.http().setTimeout(SERVER_TIMEOUT_MS);
+      ss.http().setTimeout(timeoutMs);
       ss.http().addHeader("Content-Type", ss.mulawUp ? "audio/basic" : ctype);
       // Голос — в том же ответе: без второго запроса (через интернет это
       // лишнее TLS-рукопожатие, ~2,5 с). Старый сервер заголовок не знает и
@@ -962,7 +966,9 @@ bool upFinish(Session &ss, size_t from, size_t to, String &resp, Result &r, bool
     return true;
   }
   reject(ss, t, code, r);
-  return code > 0;  // ошибка сети — пусть уйдёт целиком; ответ сервера — окончательный
+  // Ошибка сети — пусть уйдёт целиком. Ответ сервера окончательный, а зависший
+  // сервер фразу уже получил: второй раз ждать столько же незачем
+  return code > 0 || ss.hung;
 }
 
 // Ждёт решения Assistant по записанной фразе. true — отправить на сервер.
@@ -981,6 +987,7 @@ void request(const Request &q) {
   Session &ss = *s_session;
   ss.ep = snapshot();
   ss.target = -1;
+  ss.hung = false;
   ss.audioLeft = 0;
   ss.sentBytes = 0;
   ss.mulawUp = ss.mulawDown = false;
@@ -992,7 +999,8 @@ void request(const Request &q) {
     // Без ответа колонке: сервер лишь перестаёт ждать ответа на свой вопрос
     Result r{};
     String resp;
-    const bool ok = post(ss, "/v1/dialog/end", "application/json", reinterpret_cast<const uint8_t *>("{}"), 2, resp, r);
+    const bool ok = post(ss, "/v1/dialog/end", "application/json", reinterpret_cast<const uint8_t *>("{}"), 2, resp, r,
+                         false, SERVER_SERVICE_TIMEOUT_MS);
     Console::printf("[SRV] конец разговора → сервер %s\n", ok ? "знает" : r.error);
     if (ss.target >= 0) {
       if (ok) ss.done();
@@ -1094,6 +1102,8 @@ void request(const Request &q) {
     r.samples = 0;
   }
   r.ok = ok;
+  // Готовый текст (OTA, напоминание) колонка говорит сама — сообщать не о чем
+  if (ok || q.type == Type::Say) r.noServer = false;
   if (stale(q.gen)) {  // отменили, пока шёл запрос: ответ не нужен
     if (ok) Console::printf("[SRV] ответ не нужен (отменён): «%s» → %s\n", r.text, r.intent);
     Backend::freeAudio(r);
@@ -1147,6 +1157,7 @@ void boardPoll() {
   Session &ss = *s_session;
   ss.ep = snapshot();
   ss.target = -1;
+  ss.hung = false;
   ss.audioLeft = 0;
   ss.sentBytes = 0;
   ss.mulawUp = ss.mulawDown = false;
@@ -1170,7 +1181,7 @@ void boardPoll() {
   Result r{};
   String resp;
   const bool ok = post(ss, "/v1/board", "application/json", reinterpret_cast<const uint8_t *>(body.c_str()),
-                       body.length(), resp, r);
+                       body.length(), resp, r, false, SERVER_SERVICE_TIMEOUT_MS);
   if (ss.target >= 0) {
     if (ok) ss.done();
     else ss.drop(ss.target);
@@ -1179,6 +1190,7 @@ void boardPoll() {
     // Старый сервер без /v1/board или нет связи — писать один раз, не каждые 30 с
     if (!s_boardFailed) Console::printf("[SRV] опрос для Telegram не прошёл: %s\n", r.error);
     s_boardFailed = true;
+    if (ss.hung) s_nextBoard = millis() + BOARD_POLL_HUNG_MS;
     return;
   }
   s_boardFailed = false;

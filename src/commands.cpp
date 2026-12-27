@@ -1,5 +1,7 @@
 #include "commands.h"
 
+#include <WiFi.h>
+
 #include "alarms.h"
 #include "audio_out.h"
 #include "bt_speaker.h"
@@ -126,13 +128,35 @@ static uint32_t bluetooth(bool on) {
 static uint32_t cmdBtOn() { return bluetooth(true); }
 static uint32_t cmdBtOff() { return bluetooth(false); }
 
+// --- Нет связи ------------------------------------------------------------------
+static uint32_t s_offlineUntil = 0;
+
+static uint32_t sayOfflineIds(const char *ids) {
+  const uint32_t ms = Voice::say(ids);
+  s_offlineUntil = millis() + ms + 500;  // с запасом на очередь звука
+  return ms;
+}
+
+bool Commands::sayingOffline() { return AudioOut::isBusy() && (int32_t)(s_offlineUntil - millis()) > 0; }
+
+uint32_t Commands::sayOffline() {
+  static bool said = false;
+  static uint32_t saidAt = 0;
+  if (WiFi.status() != WL_CONNECTED) return sayOfflineIds("no_wifi");
+  const uint32_t now = millis();
+  if (said && now - saidAt < OFFLINE_HELP_EVERY_MS) return sayOfflineIds("no_server");
+  said = true;
+  saidAt = now;
+  return sayOfflineIds("no_server no_server_help");
+}
+
 // --- Погода — через сервер (ответ придёт позже и проиграется сам) -------------
 static uint32_t weather(const char *when) {
   char json[64];
   snprintf(json, sizeof(json), "{\"intent\":\"weather\",\"when\":\"%s\"}", when);
   if (Backend::intent(json)) return 0;
   Console::printf("[CMD] погода: сервер не задан или нет Wi-Fi\n");
-  return Voice::say("weather_na");
+  return Commands::sayOffline();
 }
 static uint32_t cmdWeatherNow() { return weather("now"); }
 static uint32_t cmdWeatherTomorrow() { return weather("tomorrow"); }

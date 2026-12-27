@@ -19,6 +19,7 @@ struct Result {
   bool ok;
   bool silence;     // Phrase: человек ничего не сказал
   char error[96];   // ok == false: что пошло не так
+  bool noServer;    // ok == false на просьбу человека: сервер недоступен или завис
   char text[128];   // распознанный текст
   char reply[160];  // текст ответа (для лога)
   char intent[20];
