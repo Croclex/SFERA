@@ -24,7 +24,7 @@ namespace {
 using Backend::Kind;
 using Backend::Result;
 
-enum class Type : uint8_t { Listen, Text, Intent, Say, Health, EndDialog };
+enum class Type : uint8_t { Listen, Text, Intent, Say, Health, EndDialog, Release };
 
 struct Request {
   Type type;
@@ -53,7 +53,8 @@ SemaphoreHandle_t s_addrMutex = nullptr;
 char s_base[2][112] = {"", ""};  // "http://192.168.100.79:8765", "https://….ts.net"
 char s_key[72] = "";             // ключ доступа (X-Sfera-Key)
 std::atomic<uint8_t> s_prefer{LOCAL};
-uint32_t s_localRetryAt = 0;
+std::atomic<uint32_t> s_localRetryAt{0};
+std::atomic<uint8_t> s_localRetries{0};  // сколько раз подряд дома не ответили
 std::atomic<uint32_t> s_gen{0};
 std::atomic<bool> s_active{false};
 
@@ -474,8 +475,15 @@ void markWorked(int target) {
   // Срок новой попытки дома — с момента, как ушли на интернет, а не с каждого
   // удачного запроса через него: иначе при частых запросах (опрос бота, фразы)
   // колонка так и не возвращалась домой
-  if (target == REMOTE && (s_prefer != REMOTE || (int32_t)(millis() - s_localRetryAt) >= 0))
-    s_localRetryAt = millis() + SERVER_LOCAL_RETRY_MS;
+  static constexpr uint32_t kRetryMs[] = SERVER_LOCAL_RETRY_MS;
+  constexpr uint8_t kLast = sizeof(kRetryMs) / sizeof(kRetryMs[0]) - 1;
+  if (target == LOCAL) {
+    s_localRetries = 0;
+  } else if (s_prefer != REMOTE || (int32_t)(millis() - s_localRetryAt) >= 0) {
+    const uint8_t k = min<uint8_t>(s_localRetries, kLast);
+    s_localRetryAt = millis() + kRetryMs[k];
+    s_localRetries = k + 1;
+  }
   s_prefer = target;
 }
 
@@ -1085,6 +1093,8 @@ void request(const Request &q) {
       break;
     }
     case Type::Health:
+    case Type::EndDialog:
+    case Type::Release:
       break;
     case Type::Text:
     case Type::Intent:
@@ -1328,18 +1338,27 @@ bool saveVoiceNow() {
   return ok;
 }
 
+std::atomic<bool> s_quiet{false};     // Backend::Quiet: сами на сервер не ходим
+std::atomic<bool> s_released{false};  // соединения для него закрыты
+
 void serverTask(void *) {
   static Request q;  // большая структура — не на стеке задачи
   for (;;) {
     // Ждём запрос не дольше 2 с; свободное время — для опроса /v1/board
     if (xQueueReceive(s_requests, &q, pdMS_TO_TICKS(s_boardNow ? 200 : 2000)) != pdTRUE) {
       s_session->expire();
+      if (s_quiet) continue;
       maybeBoardPoll();
       // Запись во flash на миг останавливает обе половины чипа — не под звук
       if (s_saveWaiting && !uxQueueMessagesWaiting(s_requests) && !AudioOut::isBusy() && !AudioOut::liveOn()) {
         s_saveWaiting = false;
         s_saveState = (uint8_t)(Backend::ready() && saveVoiceNow() ? Backend::SaveState::Done : Backend::SaveState::Failed);
       }
+      continue;
+    }
+    if (q.type == Type::Release) {
+      for (int t : {LOCAL, REMOTE}) s_session->drop(t);
+      s_released = true;
       continue;
     }
     if (q.type != Type::EndDialog && stale(q.gen)) continue;
@@ -1349,6 +1368,22 @@ void serverTask(void *) {
   }
 }
 
+}  // namespace
+
+Backend::Quiet::Quiet() {
+  s_quiet = true;
+  s_released = false;
+  static Request q;  // большая структура — не на стеке задачи; Quiet — один за раз
+  q.type = Type::Release;
+  // Очередь занята — человек уже просит что-то ещё, ему и уступаем
+  if (xQueueSend(s_requests, &q, 0) != pdTRUE) return;
+  const uint32_t t0 = millis();
+  while (!s_released && millis() - t0 < QUIET_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+Backend::Quiet::~Quiet() { s_quiet = false; }
+
+namespace {
 bool submit(Type type, const char *body) {
   if (!Backend::ready()) return false;
   static Request q;  // вызывается только из loop()
@@ -1399,6 +1434,11 @@ void Backend::begin() {
   store(REMOTE, normalize(Settings::serverRemote(), true));
   strlcpy(s_key, Settings::serverKey().c_str(), sizeof(s_key));
   s_session = new Session();
+  // Подключились к Wi-Fi, возможно к другому: дом стоит попробовать сразу
+  WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) {
+    s_localRetries = 0;
+    s_localRetryAt = millis();
+  }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
   // 16 КБ: TLS-рукопожатие (mbedTLS) идёт на стеке этой задачи
   xTaskCreatePinnedToCore(serverTask, "server", 16384, nullptr, 2, nullptr, 1);
 }

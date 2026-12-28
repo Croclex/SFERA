@@ -91,6 +91,7 @@ void task(void *) {
   {  // всё, что держит память, закрыть до удаления задачи
     static WeatherData w;
     s_error[0] = 0;
+    Backend::Quiet quiet;  // память — для своего TLS-соединения
     ok = fetch(w);
     if (ok && !weatherWords(w, s_tomorrow, s_ids, sizeof(s_ids))) {
       strlcpy(s_error, "ответ не собрался", sizeof(s_error));
