@@ -56,6 +56,10 @@ def test_station_by_name(text, want):
 @pytest.mark.parametrize("text, want", [
     ("выключи радио", "radio_stop"),
     ("останови радио", "radio_stop"),
+    ("Выключите радио, пожалуйста.", "radio_stop"),
+    ("Выключай радио", "radio_stop"),
+    ("Выключить радио.", "radio_stop"),
+    ("Вы ключи радио", "radio_stop"),
     ("следующая станция", "radio_next"),
     ("переключи радио", "radio_next"),
     ("включи радио", "radio_play"),
@@ -67,6 +71,22 @@ def test_station_by_name(text, want):
 ])
 def test_radio_intents(text, want):
     assert intent(text) == want
+
+
+def test_cut_verb_is_not_a_station(monkeypatch):
+    """Whisper теряет начало слова: «Ключи радио» — не станция «Ключи»."""
+    for text in ("Ключи радио.", "В ключи радио"):
+        p = parse(text, NOW)
+        assert (p.intent, p.slots["query"]) == ("radio_play", "")
+    p = parse("Ключи радио Маяк", NOW)
+    assert p.intent == "radio_play" and p.slots["query"] == "маяк"
+    # Радио только что играло — это «Выключи»
+    monkeypatch.setattr(radio, "_heard_at", radio.time.monotonic())
+    assert intent("Ключи радио.") == "radio_stop"
+    assert intent("Ключи радио Маяк") == "radio_play"
+    assert intent("Включи радио") == "radio_play"
+    radio.stopped()
+    assert intent("Ключи радио.") == "radio_play"
 
 
 def test_plain_radio_plays_last_or_first():

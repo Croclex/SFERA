@@ -259,10 +259,27 @@ def open_station(st: dict) -> tuple[object, str]:
     raise StationDown("; ".join(errors) or "нет ссылки на поток")
 
 
+# Когда колонке последний раз отдан звук радио. На «Привет, Сфера» она ставит
+# радио на паузу и закрывает поток, поэтому фразу слышим уже без него
+_heard_at = 0.0
+HEARD_S = 20
+
+
+def heard_recently() -> bool:
+    return bool(_heard_at) and time.monotonic() - _heard_at < HEARD_S
+
+
+def stopped() -> None:
+    """Радио выключили голосом: следующее «Ключи радио» — уже «включи»."""
+    global _heard_at
+    _heard_at = 0.0
+
+
 def stream(url: str, client: str = "", retries: int = 3, container=None) -> Iterator[bytes]:
     """Бесконечный поток µ-law 16 кГц моно по 100 мс. container — уже
     открытый open_station. Обрыв у станции — до retries переподключений,
     потом конец (колонка переподключится сама)."""
+    global _heard_at
     with _lock:
         token = _current.get(client, 0) + 1
         _current[client] = token
@@ -284,6 +301,7 @@ def stream(url: str, client: str = "", retries: int = 3, container=None) -> Iter
                     if _current.get(client) != token:
                         return
                     piece, buf = buf[:CHUNK], buf[CHUNK:]
+                    _heard_at = time.monotonic()
                     yield mulaw.encode(level(piece).astype("<i2").tobytes())
                     fails = 0
             print("[RADIO] станция закончила поток", flush=True)

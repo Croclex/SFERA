@@ -285,6 +285,8 @@ def understand(text: str) -> tuple[Parsed, dict]:
         t0 = time.time()
         pick_station(parsed)
         timing["radio"] = int((time.time() - t0) * 1000)
+    if parsed.intent == "radio_stop":
+        radio.stopped()
     return parsed, timing
 
 

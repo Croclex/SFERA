@@ -372,6 +372,8 @@ def _repeat(toks: list) -> str | None:
 # --- Радио ---------------------------------------------------------------------------
 RADIO_STEMS = ("радио", "радиостанц", "станци", "фм", "fm")
 PLAY_STEMS = ("включ", "постав", "запусти", "вруби", "играй", "сыграй", "давай", "хочу")
+RADIO_OFF_STEMS = ("выключ", "отключ", "выруб", "останов", "заткн", "хватит")  # «выключите», «выключай»
+KEYS_MISHEARD = {"ключи", "ключ", "ключите", "ключить"}  # «Включи» и «Выключи» без начала
 NEXT_STEMS = ("следующ", "друг", "переключ", "смени", "поменя")
 RADIO_FILLER = {"пожалуйста", "мне", "нам", "сфера", "на", "какое", "нибудь", "какую", "любое", "любую", "ну", "а",
                 "можно", "можешь", "послушать", "слушать", "ка"}
@@ -385,8 +387,15 @@ def _radio(toks: list, text: str) -> Parsed | None:
     from . import radio
     strs = [t for t in toks if isinstance(t, str)]
     has_radio = _has(strs, *RADIO_STEMS)
-    if has_radio and (any(t in CANCEL for t in strs) or _has(strs, "заткн", "хватит")):
+    if has_radio and (any(t in CANCEL for t in strs) or _has(strs, *RADIO_OFF_STEMS)):
         return Parsed("radio_stop")
+    if has_radio and any(t in KEYS_MISHEARD for t in strs):
+        # «Вы ключи радио» — «выключи»; «Ключи радио» — смотря играет ли оно. С
+        # названием («Ключи радио Маяк») — включить
+        toks = [t for t in toks if t not in KEYS_MISHEARD and t not in ("в", "вы")]
+        named = [t for t in toks if not (isinstance(t, str) and (t.startswith(RADIO_STEMS) or t in RADIO_FILLER))]
+        if not named and ("вы" in strs or radio.heard_recently()):
+            return Parsed("radio_stop")
     if has_radio and _has(strs, *NEXT_STEMS):
         return Parsed("radio_next")
     if not has_radio and not (_has(strs, *PLAY_STEMS) and radio.match(text)):
