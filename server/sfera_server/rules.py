@@ -402,13 +402,14 @@ def _player(toks: list) -> Parsed | None:
     PLAY Bluetooth-колонки. Названо, что включить («музыку Queen»), — не сюда."""
     strs = [str(t) for t in toks]
     press = any(t in ("нажми", "жми") for t in strs)
-    # «Нажми плей» Whisper слышит и как «Нажми, пли»
+    # «Нажми плей» Whisper слышит и как «Нажми, пли», и как «Подожди плей»
     button = [t for t in strs if t in PLAYER_BUTTON or (press and t in ("пли", "плеи", "плейер", "плеер"))]
     pause = [t for t in strs if t.startswith("пауз")]
     music = [t for t in strs if t.startswith(PLAYER_MUSIC)]
     off = [t for t in strs if t in CANCEL]
     on = [t for t in strs if t in PLAYER_ON]
-    if set(strs) - PLAYER_FILLER - {"нажми", "жми"} - set(button + pause + music + off + on):
+    misheard = {"подожди"} if any(t in PLAYER_BUTTON for t in strs) else set()
+    if set(strs) - PLAYER_FILLER - {"нажми", "жми"} - misheard - set(button + pause + music + off + on):
         return None
     if button and not off:
         return Parsed("music_button")

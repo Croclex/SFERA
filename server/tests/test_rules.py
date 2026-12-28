@@ -163,13 +163,16 @@ def test_volume_step_not_matched():
     ("Нажми, пли.", "music_button"),
     ("Нажми play.", "music_button"),
     ("Плей", "music_button"),
+    ("Подожди плей.", "music_button"),
+    ("Подожди, play", "music_button"),
 ])
 def test_player(text, intent):
     assert p(text) == (intent, {})
 
 
 @pytest.mark.parametrize("text", ["сделай паузу на пять минут", "продолжай", "что такое пауза", "нажми на кнопку",
-                                  "продолжи рассказ", "включи", "поставь", "пли"])
+                                  "продолжи рассказ", "включи", "поставь", "пли",
+                                  "подожди", "подожди пять минут", "подожди плеер"])
 def test_not_player(text):
     r = p(text)
     assert r is None or not r[0].startswith("music_")
