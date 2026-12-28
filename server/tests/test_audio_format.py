@@ -182,7 +182,7 @@ def test_end_mark_transcribes_before_request_ends(client, kind):
 def test_end_mark_then_hang_up_is_not_answered(client, monkeypatch):
     import asyncio
     understood = []
-    monkeypatch.setattr(server, "understand", lambda text: understood.append(text))
+    monkeypatch.setattr(server, "understand", lambda text, pcm=None: understood.append(text))
 
     async def run():
         b = Board()

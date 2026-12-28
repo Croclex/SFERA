@@ -178,7 +178,11 @@ def choose(intent: str, query: str, text: str = "") -> dict | None:
         return st
     if query.strip():
         try:
+            # «радиобизнеса» → «бизнеса»: не нашлось — без окончаний
             found = search(query, 1)
+            short = re.sub(r"(?<=\w{4})[аеиоуыэюя]\b", "", query)
+            if not found and short != query:
+                found = search(short, 1)
         except Exception as e:
             print(f"[RADIO] поиск «{query}»: {e}", flush=True)
             return None
@@ -259,10 +263,10 @@ def open_station(st: dict) -> tuple[object, str]:
     raise StationDown("; ".join(errors) or "нет ссылки на поток")
 
 
-# Когда колонке последний раз отдан звук радио. На «Привет, Сфера» она ставит
-# радио на паузу и закрывает поток, поэтому фразу слышим уже без него
+# Когда колонке последний раз отдан звук радио. Пока она слушает фразу, радио
+# играет тише, но поток не прерывается
 _heard_at = 0.0
-HEARD_S = 20
+HEARD_S = 5
 
 
 def heard_recently() -> bool:

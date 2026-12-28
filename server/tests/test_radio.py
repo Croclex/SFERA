@@ -60,6 +60,10 @@ def test_station_by_name(text, want):
     ("Выключай радио", "radio_stop"),
     ("Выключить радио.", "radio_stop"),
     ("Вы ключи радио", "radio_stop"),
+    ("Выключи радиум.", "radio_stop"),
+    ("Включи радиум", "radio_play"),
+    ("Что такое радиум", None),
+    ("Включи радиоприемник", "radio_play"),
     ("следующая станция", "radio_next"),
     ("переключи радио", "radio_next"),
     ("включи радио", "radio_play"),
@@ -71,6 +75,22 @@ def test_station_by_name(text, want):
 ])
 def test_radio_intents(text, want):
     assert intent(text) == want
+
+
+def test_glued_station_name(monkeypatch):
+    """Живой лог: «Включи радио Бизнес ФМ» → «Ключи радиобизнеса фамилия»."""
+    p = parse("Включи радиомаяк.", NOW)
+    assert radio.choose(p.intent, p.slots["query"], p.slots["text"])["name"] == "Маяк"
+    asked = []
+    found = {"id": "b", "name": "Бизнес FM", "url": "http://x"}
+
+    def search(q, limit=8):
+        asked.append(q)
+        return [found] if q == "бизнес" else []
+    monkeypatch.setattr(radio, "search", search)
+    p = parse("Ключи радиобизнеса фамилия.", NOW)
+    assert radio.choose(p.intent, p.slots["query"], p.slots["text"]) == found
+    assert asked == ["бизнеса", "бизнес"]
 
 
 def test_cut_verb_is_not_a_station(monkeypatch):

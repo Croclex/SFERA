@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import __version__, clarify, mulaw, noise, radio, replies, rules, runtime, telegram, weather
+from . import __version__, clarify, mulaw, noise, radio, replies, rules, runtime, second, telegram, weather
 from .config import CONFIG
 from .dialog import Dialog
 from .rules import Parsed
@@ -245,8 +245,43 @@ def ask_llm(text: str, timing: dict) -> Parsed | None:
     return parsed
 
 
-def understand(text: str) -> tuple[Parsed, dict]:
-    """Текст → намерение: сначала правила, потом LLM."""
+_second_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="second")
+
+
+def _listen_again(text: str, pcm: bytes, timing: dict) -> Parsed | None:
+    """Правила не поняли короткую фразу: распознать ещё раз с другой подсказкой."""
+    t0 = time.time()
+    try:
+        stt = _models["stt"]
+        again = stt.transcribe(pcm, f"{stt.prompt} {second.HINT}")
+    except Exception as e:
+        print(f"[SFERA] второе прослушивание: {e}", flush=True)
+        return None
+    parsed = second.command(text, again, CONFIG.now())
+    timing["stt2"] = int((time.time() - t0) * 1000)
+    print(f"[SFERA] второе прослушивание: «{text}» → «{again}»: {parsed.intent if parsed else 'не команда'}", flush=True)
+    return parsed
+
+
+def ask_or_listen(text: str, pcm: bytes | None, timing: dict) -> Parsed | None:
+    """LLM, а для короткой фразы — ещё и второе прослушивание. Идут разом, чтобы
+    обычный вопрос не ждал; нашлась команда — ответ LLM не нужен."""
+    if not pcm or not second.worth(text, len(pcm) / 2 / RATE):
+        return ask_llm(text, timing)
+    t_llm: dict = {}
+    llm = _second_pool.submit(ask_llm, text, t_llm)
+    parsed = _listen_again(text, pcm, timing)
+    if parsed:
+        llm.add_done_callback(lambda f: f.exception())  # ответ никто не ждёт
+        return parsed
+    parsed = llm.result()
+    timing.update(t_llm)
+    return parsed
+
+
+def understand(text: str, pcm: bytes | None = None) -> tuple[Parsed, dict]:
+    """Текст → намерение: сначала правила, потом LLM. pcm — звук фразы, чтобы
+    послушать её ещё раз (нет — фраза пришла текстом)."""
     timing = {}
     t0 = time.time()
     if not text.strip():
@@ -274,7 +309,8 @@ def understand(text: str) -> tuple[Parsed, dict]:
     # «Поставь будильник» — спросить время можно и без LLM
     short = parsed is not None and clarify.missing(parsed) is not None and len(text.split()) <= 3
     if (parsed is None or parsed.intent == "none") and not short and not ack:
-        from_llm = ask_llm(text, timing)
+        # Ждём ответ на свой вопрос — команду вместо него не ищем
+        from_llm = ask_or_listen(text, None if pending else pcm, timing)
         # переспрос правил («на какое время?») точнее, чем «не поняла» от LLM
         if from_llm and (from_llm.intent != "none" or parsed is None):
             parsed = from_llm
@@ -377,7 +413,7 @@ async def utterance(request: Request):
         stt = {"stt": waited, "stt_early": max(0, stt_ms - waited)}
 
     def work() -> dict:
-        parsed, timing = understand(text)
+        parsed, timing = understand(text, pcm)
         return _respond(parsed, text, {**stt, **timing}, inline, fmt)
     return await run_in_threadpool(work)
 

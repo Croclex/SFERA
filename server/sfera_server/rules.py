@@ -374,9 +374,31 @@ RADIO_STEMS = ("радио", "радиостанц", "станци", "фм", "fm
 PLAY_STEMS = ("включ", "постав", "запусти", "вруби", "играй", "сыграй", "давай", "хочу")
 RADIO_OFF_STEMS = ("выключ", "отключ", "выруб", "останов", "заткн", "хватит")  # «выключите», «выключай»
 KEYS_MISHEARD = {"ключи", "ключ", "ключите", "ключить"}  # «Включи» и «Выключи» без начала
+# «Выключи радио» → «Выключи радиум» (живой лог)
+RADIO_MISHEARD = {"радиум", "радиом", "радия", "радиа", "радию", "радиу"}
+FM_MISHEARD = {"фамилия", "фамилии"}  # «радио Бизнес ФМ» → «радиобизнеса фамилия»
+RADIO_WHOLE = ("станц", "приемник", "приёмник", "волн", "эфир", "передач", "управл", "актив", "техник")
 NEXT_STEMS = ("следующ", "друг", "переключ", "смени", "поменя")
 RADIO_FILLER = {"пожалуйста", "мне", "нам", "сфера", "на", "какое", "нибудь", "какую", "любое", "любую", "ну", "а",
                 "можно", "можешь", "послушать", "слушать", "ка"}
+
+
+def _radio_words(toks: list) -> list:
+    """Исправляет расслышанное: «радиум» → «радио», «радиобизнес» → «радио
+    бизнес», «фамилия» → «фм». Только в командах (есть «включи», «выключи»):
+    «что такое радиум» — вопрос."""
+    strs = [t for t in toks if isinstance(t, str)]
+    if not (_has(strs, *PLAY_STEMS, *RADIO_OFF_STEMS) or any(t in CANCEL or t in KEYS_MISHEARD for t in strs)):
+        return toks
+    out: list = []
+    for t in toks:
+        if t in RADIO_MISHEARD:
+            out.append("радио")
+        elif isinstance(t, str) and t.startswith("радио") and len(t) >= 8 and not t[5:].startswith(RADIO_WHOLE):
+            out += ["радио", t[5:]]
+        else:
+            out.append(t)
+    return ["фм" if t in FM_MISHEARD else t for t in out] if "радио" in out else out
 
 
 def _radio(toks: list, text: str) -> Parsed | None:
@@ -385,6 +407,9 @@ def _radio(toks: list, text: str) -> Parsed | None:
     фраза без глаголов и служебных слов (для поиска по каталогу), text —
     фраза целиком (для названий вроде «Русское радио»)."""
     from . import radio
+    fixed = _radio_words(toks)
+    if fixed != toks:
+        toks, text = fixed, " ".join(str(t) for t in fixed)
     strs = [t for t in toks if isinstance(t, str)]
     has_radio = _has(strs, *RADIO_STEMS)
     if has_radio and (any(t in CANCEL for t in strs) or _has(strs, *RADIO_OFF_STEMS)):
