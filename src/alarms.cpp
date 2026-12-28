@@ -1,6 +1,7 @@
 #include "alarms.h"
 
 #include <ArduinoJson.h>
+#include <LittleFS.h>
 
 #include "audio_in.h"
 #include "audio_out.h"
@@ -36,7 +37,23 @@ int64_t s_timerAt = 0;    // то же в секундах Unix, как в NVS; 
 int64_t s_timerRestore = 0;  // таймер из NVS ждёт, пока станет известно время
 uint32_t s_lastCheck = 0;
 
-void save() { Settings::saveBlob("alarms", s_alarms, s_count * sizeof(Alarm)); }
+// Напоминание, которое сейчас озвучивает сервер: не ответит — звоним
+bool s_saying = false;
+uint32_t s_sayGen = 0;
+uint32_t s_sayStart = 0;
+char s_sayNote[64] = "";
+
+// Сохранение голоса напоминаний
+uint32_t s_voiceNext = 0;                    // не раньше этого millis()
+uint32_t s_voiceRetry = REMINDER_RETRY_MS;
+bool s_voicePrune = true;                    // пора удалить ненужные файлы
+
+
+void save() {
+  Settings::saveBlob("alarms", s_alarms, s_count * sizeof(Alarm));
+  s_voicePrune = true;  // напоминания изменились
+  s_voiceNext = 0;
+}
 
 void saveTimer(int64_t at) {
   if (at == s_timerAt) return;
@@ -124,18 +141,101 @@ void syncTimer() {
   }
 }
 
+// «Напоминаю: …». Длинный текст обрезан до 63 байт, возможно посреди буквы:
+// такую половинку сервер не примет
+void reminderText(const char *note, char *out, size_t size) {
+  snprintf(out, size, "Напоминаю: %s", note);
+  size_t n = strlen(out), k = n;
+  while (k && ((uint8_t)out[k - 1] & 0xC0) == 0x80) k--;  // хвост последней буквы
+  if (!k) return;
+  const uint8_t lead = out[k - 1];
+  const size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+  if (n - (k - 1) < need) out[k - 1] = 0;
+}
+
+// Файл с голосом — по тексту: у одинаковых напоминаний он общий
+void voicePath(const char *note, char *out, size_t size) {
+  uint32_t h = 2166136261u;  // FNV-1a
+  for (const char *p = note; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+  snprintf(out, size, REMINDER_DIR "/%08lx.ul", (unsigned long)h);
+}
+
+bool noteUsed(const char *path) {
+  char p[32];
+  for (size_t i = 0; i < s_count; i++) {
+    if (!s_alarms[i].note[0]) continue;
+    voicePath(s_alarms[i].note, p, sizeof(p));
+    if (!strcmp(p, path)) return true;
+  }
+  return false;
+}
+
+// Удалить голос напоминаний, которых больше нет
+void pruneVoices() {
+  if (!LittleFS.exists(REMINDER_DIR)) return;
+  char victims[ALARM_MAX][32];
+  size_t n = 0;
+  File dir = LittleFS.open(REMINDER_DIR);
+  for (File f = dir.openNextFile(); f && n < ALARM_MAX; f = dir.openNextFile()) {
+    if (!noteUsed(f.path())) strlcpy(victims[n++], f.path(), sizeof(victims[0]));
+  }
+  dir.close();
+  for (size_t i = 0; i < n; i++) LittleFS.remove(victims[i]);
+  if (n == ALARM_MAX) s_voicePrune = true;  // остальные — в следующий раз
+}
+
+// Раз в секунду: скачать голос напоминаний, у которых его ещё нет (только что
+// поставлены, сервера не было, фрагменты залили заново)
+void syncVoices() {
+  const Backend::SaveState st = Backend::voiceSaved();
+  if (st == Backend::SaveState::Running) return;
+  if (st == Backend::SaveState::Done) {
+    Console::printf("[ALARM] голос напоминания сохранён на плате\n");
+    s_voiceRetry = REMINDER_RETRY_MS;
+    s_voiceNext = 0;
+  } else if (st == Backend::SaveState::Failed) {
+    s_voiceNext = millis() + s_voiceRetry;
+    s_voiceRetry = min<uint32_t>(s_voiceRetry * 2, REMINDER_RETRY_MAX_MS);
+  }
+  if (s_ring != Ring::None || s_saying || AudioOut::isBusy() || Backend::busy()) return;
+  if (s_voicePrune) {
+    s_voicePrune = false;
+    pruneVoices();
+  }
+  if (!Backend::ready() || (s_voiceNext && (int32_t)(millis() - s_voiceNext) < 0)) return;
+  for (size_t i = 0; i < s_count; i++) {
+    if (!s_alarms[i].note[0]) continue;
+    char path[32], text[96];
+    voicePath(s_alarms[i].note, path, sizeof(path));
+    if (LittleFS.exists(path)) continue;
+    reminderText(s_alarms[i].note, text, sizeof(text));
+    Backend::saveVoice(text, path);
+    return;
+  }
+}
+
 void fire(const Alarm &a) {
   tm t;
   const time_t at = (time_t)a.at;
   localtime_r(&at, &t);
   if (a.note[0]) {
     Console::printf("[ALARM] напоминание %02d:%02d: %s\n", t.tm_hour, t.tm_min, a.note);
-    // Голосом через сервер; без сервера — обычный звонок
-    char text[96];
-    snprintf(text, sizeof(text), "Напоминаю: %s", a.note);
+    // Голос уже на плате — сервер не нужен. Нет — просим сервер, а не ответит —
+    // обычный звонок (reminderReply, update)
+    char text[96], path[32];
+    voicePath(a.note, path, sizeof(path));
     AudioOut::tone(1319, 120);
     AudioOut::tone(1760, 200);
-    if (Backend::say(text)) return;
+    if (LittleFS.exists(path) && AudioOut::playFile(path)) return;
+    reminderText(a.note, text, sizeof(text));
+    // Прошлое напоминание ещё озвучивается, а новый запрос его отменит
+    if (!s_saying && Backend::say(text)) {
+      s_saying = true;
+      s_sayGen = Backend::generation();
+      s_sayStart = millis();
+      strlcpy(s_sayNote, a.note, sizeof(s_sayNote));
+      return;
+    }
   } else {
     Console::printf("[ALARM] будильник %02d:%02d\n", t.tm_hour, t.tm_min);
   }
@@ -153,7 +253,23 @@ void Alarms::begin() {
   if (Settings::loadBlob("timer", &at, sizeof(at)) == sizeof(at)) s_timerAt = s_timerRestore = at;
 }
 
+bool Alarms::reminderReply(uint32_t gen, bool ok) {
+  if (!s_saying || gen != s_sayGen) return false;
+  s_saying = false;
+  if (!ok) {
+    Console::printf("[ALARM] сервер не озвучил напоминание — звоню\n");
+    startRing(Ring::Alarm, s_sayNote);
+  }
+  return true;
+}
+
 void Alarms::update(uint32_t nowMs) {
+  // Ответа не будет: запрос отменён новым разговором или сервер молчит
+  if (s_saying && (Backend::generation() != s_sayGen || millis() - s_sayStart > REMINDER_SAY_WAIT_MS)) {
+    if (Backend::generation() == s_sayGen) Backend::cancel();  // опоздавший голос не нужен
+    reminderReply(s_sayGen, false);
+  }
+
   // Таймер
   if (s_timerOn && (int32_t)(nowMs - s_timerEnd) >= 0) {
     s_timerOn = false;
@@ -183,6 +299,7 @@ void Alarms::update(uint32_t nowMs) {
       }
       if (changed) save();
     }
+    syncVoices();
   }
 
   // Звонок

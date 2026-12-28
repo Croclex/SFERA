@@ -1,6 +1,7 @@
 #include "server_link.h"
 
 #include <ArduinoJson.h>
+#include <LittleFS.h>
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <WiFi.h>
@@ -807,6 +808,7 @@ struct Uplink {
   std::atomic<bool> abort{false};
   bool open = false;  // запрос начат, соединение занято им (после join)
   bool ok = false;    // всё, что дошло до ready, отправлено (после join)
+  bool stalled = false;  // сервер перестал принимать: соединение есть, данные не уходят (после join)
   int target = -1;
   bool mulaw = false;
   bool reused = false;
@@ -821,6 +823,9 @@ constexpr char kEndMark[] = "SFERA-PHRASE-END";
 
 constexpr size_t UP_CHUNK = AUDIO_SAMPLE_RATE / 5;    // кусок до 200 мс
 constexpr size_t UP_MIN = AUDIO_SAMPLE_RATE / 10;     // и не меньше 100 мс, пока фраза идёт
+// Кусок не ушёл за столько мс — сервер завис, а не связь оборвалась (обрыв виден
+// сразу). NetworkClient::write сдаётся через 10 с без единого отправленного байта
+constexpr uint32_t UP_STALL_MS = 8000;
 
 // Начать запрос по первому адресу, до которого удалось подключиться
 bool openStream(Session &ss, Uplink &u) {
@@ -864,8 +869,10 @@ void uplinkTask(void *) {
     const bool fin = u.last.load();
     const size_t at = u.from + u.sent;
     const size_t avail = u.ready.load() > at ? u.ready.load() - at : 0;
+    const uint32_t t0 = millis();
     if (!avail && fin) {
       u.ok = ss.hc[u.target].chunk(reinterpret_cast<const uint8_t *>(kEndMark), sizeof(kEndMark) - 1);
+      u.stalled = !u.ok && millis() - t0 >= UP_STALL_MS;
       break;
     }
     if (avail < (fin ? 1 : UP_MIN)) {
@@ -882,7 +889,9 @@ void uplinkTask(void *) {
       w = ss.hc[u.target].chunk(reinterpret_cast<const uint8_t *>(src), n * sizeof(int16_t));
     }
     if (!w) {
-      Console::printf("[SRV] %s: связь оборвалась посреди фразы\n", kTargetName[u.target]);
+      u.stalled = millis() - t0 >= UP_STALL_MS;
+      Console::printf("[SRV] %s: %s посреди фразы\n", kTargetName[u.target],
+                      u.stalled ? "сервер перестал принимать данные" : "связь оборвалась");
       u.ok = false;
       break;
     }
@@ -922,6 +931,7 @@ void upStart(const int16_t *buf, size_t from) {
   s_up.sent = 0;
   s_up.last = false;
   s_up.abort = false;
+  s_up.stalled = false;
   s_up.target = -1;
   // ядро 0, как подключение заранее: на ядре 1 микрофон и модель команд
   s_up.running = xTaskCreatePinnedToCore(uplinkTask, "uplink", 12288, nullptr, 1, nullptr, 0) == pdPASS;
@@ -951,6 +961,12 @@ bool upFinish(Session &ss, size_t from, size_t to, String &resp, Result &r, bool
   }
   upJoin();  // хвост и метку конца задача досылает сама (upEnd)
   if (!s_up.ok || s_up.from + s_up.sent != to) {
+    if (s_up.stalled) {  // целиком она не уйдёт тоже, только ждать ещё ~30 с
+      r.noServer = true;
+      snprintf(r.error, sizeof(r.error), "%s: сервер не принимает фразу", kTargetName[s_up.target]);
+      upDiscard();
+      return true;
+    }
     upDiscard();
     return false;
   }
@@ -959,6 +975,7 @@ bool upFinish(Session &ss, size_t from, size_t to, String &resp, Result &r, bool
   ss.cur = t;
   ss.reused = s_up.reused;
   ss.mulawUp = s_up.mulaw;
+  const uint32_t t0 = millis();
   const int code = ss.hc[t].finishChunked();
   if (code == 200) {
     ss.sentBytes = s_up.sent * (s_up.mulaw ? 1 : 2);
@@ -968,7 +985,7 @@ bool upFinish(Session &ss, size_t from, size_t to, String &resp, Result &r, bool
   reject(ss, t, code, r);
   // Ошибка сети — пусть уйдёт целиком. Ответ сервера окончательный, а зависший
   // сервер фразу уже получил: второй раз ждать столько же незачем
-  return code > 0 || ss.hung;
+  return code > 0 || ss.hung || millis() - t0 >= UP_STALL_MS;
 }
 
 // Ждёт решения Assistant по записанной фразе. true — отправить на сервер.
@@ -1147,6 +1164,8 @@ void process(const Request &q) {
 std::atomic<bool> s_boardNow{false};    // опросить сразу (есть отчёт для бота)
 std::atomic<bool> s_cmdUpdate{false};   // бот попросил обновить прошивку
 bool s_announced = false;
+std::atomic<bool> s_homeNew{false};     // сервер прислал город для погоды без него
+std::atomic<float> s_homeLat{0}, s_homeLon{0};
 bool s_boardFailed = false;
 uint32_t s_nextBoard = 0;
 uint32_t s_boardEvery = BOARD_POLL_MS;  // сервер просит чаще, пока открыта страница настроек
@@ -1207,6 +1226,11 @@ void boardPoll() {
   // Сервер просит опрашивать чаще (открыта страница настроек), не реже 30 с
   const int next = ans["next"] | 0;
   s_boardEvery = next > 0 ? constrain(next * 1000, 1000, BOARD_POLL_MS) : BOARD_POLL_MS;
+  if (ans["geo"]["lat"].is<float>() && ans["geo"]["lon"].is<float>()) {
+    s_homeLat = ans["geo"]["lat"].as<float>();
+    s_homeLon = ans["geo"]["lon"].as<float>();
+    s_homeNew = true;
+  }
   const char *cmd = ans["cmd"] | "";
   if (!strcmp(cmd, "update")) {
     Console::printf("[SRV] команда из Telegram: обновить прошивку\n");
@@ -1236,6 +1260,74 @@ void maybeBoardPoll() {
   boardPoll();
 }
 
+// --- Голос напоминания — в файл -----------------------------------------------
+struct SaveJob {
+  char body[256];  // JSON для /v1/say
+  char path[32];
+} s_save;
+std::atomic<uint8_t> s_saveState{(uint8_t)Backend::SaveState::None};
+std::atomic<bool> s_saveWaiting{false};  // задание ждёт свободной связи
+
+bool saveVoiceNow() {
+  Session &ss = *s_session;
+  ss.ep = snapshot();
+  ss.target = -1;
+  ss.hung = false;
+  ss.audioLeft = 0;
+  ss.sentBytes = 0;
+  ss.mulawUp = ss.mulawDown = false;
+  Result r{};
+  String resp;
+  bool ok = post(ss, "/v1/say", "application/json", reinterpret_cast<const uint8_t *>(s_save.body),
+                 strlen(s_save.body), resp, r, false, SERVER_SERVICE_TIMEOUT_MS);
+  if (ok && !ss.audioLeft) {
+    fail(r, "в ответе нет голоса");
+    ok = false;
+  }
+  AudioStream *st = nullptr;
+  if (ok) {
+    st = AudioStream::create(ss.mulawDown ? ss.audioLeft : ss.audioLeft / 2);
+    if (!st) fail(r, "нет памяти под голос");
+    ok = st;
+  }
+  if (ok) {
+    pump(ss, st);
+    ok = !ss.audioLeft;
+    if (!ok) fail(r, "голос оборвался");
+  }
+  if (ss.target >= 0) {
+    if (ok) ss.done();
+    else ss.drop(ss.target);
+  }
+  if (ok) {
+    // Через временный файл: оборвётся питание — половины фразы не останется
+    LittleFS.mkdir(REMINDER_DIR);
+    const char *tmp = REMINDER_DIR "/tmp";
+    File f = LittleFS.open(tmp, "w");
+    static uint8_t chunk[1024];
+    const size_t n = st->filled;
+    size_t at = 0;
+    while (f && at < n) {
+      const size_t k = min(sizeof(chunk), n - at);
+      Mulaw::encode(st->pcm + at, chunk, k);
+      if (f.write(chunk, k) != k) break;
+      at += k;
+    }
+    if (f) f.close();
+    ok = at == n && LittleFS.rename(tmp, s_save.path);
+    if (!ok) {
+      LittleFS.remove(tmp);
+      fail(r, "не записать в память");
+    }
+  }
+  if (st) {
+    st->drop();
+    st->finish();
+  }
+  if (!ok) Console::printf("[SRV] голос напоминания не сохранён: %s\n", r.error);
+  return ok;
+}
+
 void serverTask(void *) {
   static Request q;  // большая структура — не на стеке задачи
   for (;;) {
@@ -1243,6 +1335,11 @@ void serverTask(void *) {
     if (xQueueReceive(s_requests, &q, pdMS_TO_TICKS(s_boardNow ? 200 : 2000)) != pdTRUE) {
       s_session->expire();
       maybeBoardPoll();
+      // Запись во flash на миг останавливает обе половины чипа — не под звук
+      if (s_saveWaiting && !uxQueueMessagesWaiting(s_requests) && !AudioOut::isBusy() && !AudioOut::liveOn()) {
+        s_saveWaiting = false;
+        s_saveState = (uint8_t)(Backend::ready() && saveVoiceNow() ? Backend::SaveState::Done : Backend::SaveState::Failed);
+      }
       continue;
     }
     if (q.type != Type::EndDialog && stale(q.gen)) continue;
@@ -1360,6 +1457,22 @@ bool Backend::listen() { return submit(Type::Listen, nullptr); }
 bool Backend::askText(const char *text) { return submit(Type::Text, jsonText("text", text).c_str()); }
 bool Backend::intent(const char *json) { return submit(Type::Intent, json); }
 bool Backend::say(const char *text) { return submit(Type::Say, jsonText("text", text).c_str()); }
+
+bool Backend::saveVoice(const char *text, const char *path) {
+  if (!ready() || s_saveState != (uint8_t)SaveState::None) return false;
+  strlcpy(s_save.body, jsonText("text", text).c_str(), sizeof(s_save.body));
+  strlcpy(s_save.path, path, sizeof(s_save.path));
+  s_saveState = (uint8_t)SaveState::Running;
+  s_saveWaiting = true;
+  return true;
+}
+
+Backend::SaveState Backend::voiceSaved() {
+  const auto st = (SaveState)s_saveState.load();
+  if (st == SaveState::Done || st == SaveState::Failed) s_saveState = (uint8_t)SaveState::None;
+  return st;
+}
+
 bool Backend::endDialog() { return submit(Type::EndDialog, nullptr); }
 
 void Backend::cancel() { s_gen++; }
@@ -1387,6 +1500,13 @@ void Backend::freeAudio(Result &r) {
   r.pcm = nullptr;
   if (r.stream) r.stream->drop();
   r.stream = nullptr;
+}
+
+bool Backend::takeHome(float &lat, float &lon) {
+  if (!s_homeNew.exchange(false)) return false;
+  lat = s_homeLat;
+  lon = s_homeLon;
+  return true;
 }
 
 bool Backend::poll(Result &out) { return s_results && xQueueReceive(s_results, &out, 0) == pdTRUE; }

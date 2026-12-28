@@ -26,6 +26,10 @@ size_t count();
 String listJson();
 void print();
 
+// Ответ сервера на просьбу озвучить напоминание (gen — номер запроса): не
+// вышло — колонка звонит. true — ответ был на напоминание
+bool reminderReply(uint32_t gen, bool ok);
+
 // Звонок (будильник или таймер)
 bool ringing();
 bool ringingTimer();  // звенит именно таймер

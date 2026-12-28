@@ -8,12 +8,14 @@
   - дни недели (wd1 = понедельник … wd7 = воскресенье), числа месяца
     «первое … тридцать первое» (d01…d31), месяцы в родительном падеже
     (mon01 = января … mon12 = декабря);
+  - градусы «N градус/градуса/градусов» (t00…t50) — погода без сервера;
   - цифры n0…n9 — ими колонка называет пароль сети для настройки.
 
 Из фрагментов прошивка собирает «Сейчас | четырнадцать часов | двадцать пять
 минут» и «Сегодня | понедельник | тридцатое | ноября».
 
-Результат: data/v/<id>.pcm — PCM 16 кГц, 16 бит, моно, без заголовка.
+Результат: data/v/<id>.ul — G.711 µ-law 16 кГц, моно, без заголовка: байт на
+отсчёт, вдвое меньше PCM (раскодирует прошивка, src/mulaw.h).
 Громкость выровнена. Папка data/ — образ файловой системы LittleFS:
   pio run -e uart -t uploadfs
 
@@ -29,7 +31,9 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server"))
 from sfera_cfg import RATE, ROOT, active_rms, load_commands, speech_bounds  # noqa: E402
+from sfera_server.mulaw import encode  # noqa: E402
 from synth_tts import CACHE, download, to_16k  # noqa: E402
 
 # Голос колонки — та же модель, что у сервера (server/sfera_server/tts.py).
@@ -93,6 +97,8 @@ def fragments(cfg: dict) -> dict[str, str]:
         out[f"d{d:02d}"] = ordinal(d)
     for i, mo in enumerate(MONTHS, 1):
         out[f"mon{i:02d}"] = mo
+    for n in range(51):
+        out[f"t{n:02d}"] = f"{number(n, False)} {plural(n, 'градус', 'градуса', 'градусов')}"
     for n in range(10):
         out[f"n{n}"] = number(n, False)
     return out
@@ -119,8 +125,9 @@ def main() -> None:
         download(VOICE_URL, os.path.join(CACHE, "silero_v5_6_ru.pt"))).load_pickle("tts_models", "model")
 
     os.makedirs(args.out, exist_ok=True)
-    for old in glob.glob(os.path.join(args.out, "*.pcm")):
-        os.remove(old)
+    for ext in ("ul", "pcm"):  # pcm — от прежних версий
+        for old in glob.glob(os.path.join(args.out, f"*.{ext}")):
+            os.remove(old)
 
     total = 0
     pad = RATE * 40 // 1000  # 40 мс тишины по краям: паузы между фрагментами
@@ -139,13 +146,13 @@ def main() -> None:
         x[:f] *= ramp
         x[-f:] *= ramp[::-1]
         x = np.concatenate([np.zeros(pad), x, np.zeros(pad)])
-        pcm = np.clip(np.round(x), -32768, 32767).astype("<i2").tobytes()
-        with open(os.path.join(args.out, f"{fid}.pcm"), "wb") as fh:
-            fh.write(pcm)
-        total += len(pcm)
+        ulaw = encode(np.clip(np.round(x), -32768, 32767).astype("<i2").tobytes())
+        with open(os.path.join(args.out, f"{fid}.ul"), "wb") as fh:
+            fh.write(ulaw)
+        total += len(ulaw)
 
     print(f"голос {speaker}: {len(frags)} фрагментов, {total / 1024 / 1024:.1f} МБ, "
-          f"{total / 2 / RATE:.0f} с звука → {args.out}/")
+          f"{total / RATE:.0f} с звука → {args.out}/")
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ void printAll();
 int setVolume(int level);
 int changeVolume(int steps);
 // «Нет связи с вай-фай» или «Сервер не отвечает» (первый раз — и что плата
-// умеет без него). Возвращает длительность, мс
-uint32_t sayOffline();
+// умеет без него; brief — без этого). Возвращает длительность, мс
+uint32_t sayOffline(bool brief = false);
 bool sayingOffline();  // эта фраза ещё звучит
 }  // namespace Commands

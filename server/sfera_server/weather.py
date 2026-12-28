@@ -21,6 +21,7 @@ FORECAST_TTL_S = 600
 _morph = pymorphy3.MorphAnalyzer()
 _lock = threading.Lock()
 _geo_cache: dict[str, "Place | None"] = {}
+_geo_pending: set[str] = set()
 _fc_cache: dict[tuple, tuple[float, dict]] = {}
 
 # Коды погоды WMO → описание (именительный падеж, годится после запятой)
@@ -83,6 +84,31 @@ def geocode(city: str) -> Place | None:
     with _lock:
         _geo_cache[key] = place
     return place
+
+
+def home(city: str) -> dict | None:
+    """Координаты своего города для колонки (погода без сервера). Сеть не ждёт:
+    не нашлись в кэше — ищет в фоне, колонка получит их при следующем опросе."""
+    key = city.lower().strip()
+    with _lock:
+        if key in _geo_cache:
+            place = _geo_cache[key]
+            return {"lat": round(place.lat, 2), "lon": round(place.lon, 2)} if place else None
+        if key in _geo_pending:
+            return None
+        _geo_pending.add(key)
+
+    def find() -> None:
+        try:
+            geocode(city)
+        except Exception as e:  # noqa: BLE001 — нет интернета: повторит следующий опрос
+            print(f"[SFERA] город для колонки не найден: {e}", flush=True)
+        finally:
+            with _lock:
+                _geo_pending.discard(key)
+
+    threading.Thread(target=find, daemon=True).start()
+    return None
 
 
 def forecast(place: Place) -> dict:

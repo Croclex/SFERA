@@ -7,9 +7,11 @@
 #include "bt_speaker.h"
 #include "config.h"
 #include "led.h"
+#include "local_weather.h"
 #include "log.h"
 #include "radio.h"
 #include "server_link.h"
+#include "setup_portal.h"
 #include "settings.h"
 #include "voice.h"
 #include "wall_clock.h"
@@ -139,12 +141,18 @@ static uint32_t sayOfflineIds(const char *ids) {
 
 bool Commands::sayingOffline() { return AudioOut::isBusy() && (int32_t)(s_offlineUntil - millis()) > 0; }
 
-uint32_t Commands::sayOffline() {
+uint32_t Commands::sayOffline(bool brief) {
   static bool said = false;
   static uint32_t saidAt = 0;
-  if (WiFi.status() != WL_CONNECTED) return sayOfflineIds("no_wifi");
   const uint32_t now = millis();
-  if (said && now - saidAt < OFFLINE_HELP_EVERY_MS) return sayOfflineIds("no_server");
+  if (WiFi.status() != WL_CONNECTED) {
+    static uint32_t askedAt = 0;
+    const bool again = askedAt && now - askedAt < OFFLINE_ASK_AGAIN_MS;
+    askedAt = again ? 0 : now;
+    if (again && Portal::offerSetup()) return 0;
+    return sayOfflineIds("no_wifi");
+  }
+  if (brief || (said && now - saidAt < OFFLINE_HELP_EVERY_MS)) return sayOfflineIds("no_server");
   said = true;
   saidAt = now;
   return sayOfflineIds("no_server no_server_help");
@@ -154,8 +162,15 @@ uint32_t Commands::sayOffline() {
 static uint32_t weather(const char *when) {
   char json[64];
   snprintf(json, sizeof(json), "{\"intent\":\"weather\",\"when\":\"%s\"}", when);
-  if (Backend::intent(json)) return 0;
+  const bool tomorrow = !strcmp(when, "tomorrow");
+  if (Backend::intent(json)) {
+    LocalWeather::remember(tomorrow, Backend::generation());
+    return 0;
+  }
   Console::printf("[CMD] погода: сервер не задан или нет Wi-Fi\n");
+  if (LocalWeather::start(tomorrow)) return 0;
+  // Погоду плата узнаёт точно — это просьба об интернете: сразу к настройке
+  if (WiFi.status() != WL_CONNECTED && Portal::offerSetup()) return 0;
   return Commands::sayOffline();
 }
 static uint32_t cmdWeatherNow() { return weather("now"); }

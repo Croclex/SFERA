@@ -5,6 +5,7 @@
 #include "audio_in.h"
 #include "config.h"
 #include "log.h"
+#include "ring_speech.h"
 
 // Нужно задать до подключения библиотеки Edge Impulse
 #define EI_CLASSIFIER_SLICES_PER_MODEL_WINDOW DETECT_SLICES_PER_WINDOW
@@ -84,6 +85,17 @@ void captureWindow(uint32_t cursor, const char *label, float conf) {
   c.used = true;
   s_captureNext = (s_captureNext + 1) % TRIGGER_CAPTURE_SLOTS;
   xSemaphoreGive(s_captureMutex);
+}
+
+// В окне писк звонка до позиции ringEnd. Сказали ли что-нибудь после него
+bool spokeAfterRing(uint32_t cursor, uint32_t ringEnd) {
+  static int16_t *window = nullptr;
+  if (!window) window = static_cast<int16_t *>(ps_malloc(EI_CLASSIFIER_RAW_SAMPLE_COUNT * sizeof(int16_t)));
+  if (!window || (int32_t)(cursor - ringEnd) <= 0) return false;  // писк ещё звучит
+  const uint32_t start = cursor - EI_CLASSIFIER_RAW_SAMPLE_COUNT;
+  uint32_t from = start;
+  if (!AudioIn::read(from, window, EI_CLASSIFIER_RAW_SAMPLE_COUNT, 0)) return false;
+  return speechAfterRing(window, EI_CLASSIFIER_RAW_SAMPLE_COUNT, ringEnd - start);
 }
 
 void detectorTask(void *) {
@@ -188,7 +200,9 @@ void detectorTask(void *) {
       ringInWindow = (int32_t)(cursor - EI_CLASSIFIER_RAW_SAMPLE_COUNT - ignore) < 0;
       if (!ringInWindow) s_ignoreBefore.compare_exchange_strong(ignore, 0);
     }
-    if (ringInWindow && !isWake && conf >= threshold && !isIgnored(label)) {
+    // После писка прозвучало громкое слово — это сказал человек
+    if (ringInWindow && !isWake && conf >= threshold && !isIgnored(label) &&
+        !(conf >= RING_SPEECH_CONF && spokeAfterRing(cursor, ignore))) {
       Console::printf("[EI] '%s' %.2f пропущено: в окне писк звонка\n", label, conf);
       s_processedPos = cursor;
       continue;

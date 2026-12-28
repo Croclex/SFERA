@@ -1,6 +1,7 @@
 #include "setup_portal.h"
 
 #include <DNSServer.h>
+#include <ESPmDNS.h>
 #include <WebServer.h>
 #include <WiFi.h>
 
@@ -25,7 +26,13 @@ uint32_t s_savedAt = 0;       // когда сохранили новую сет
 uint32_t s_stopAt = 0;        // выключить точку доступа в этот момент (0 — нет)
 String s_savedSsid;
 char s_pass[SETUP_AP_PASS_LEN + 1] = "";  // пароль точки доступа, новый при каждом start()
-bool s_dictating = false;                 // звучит пароль
+bool s_dictating = false;                 // звучит пароль или адрес страницы
+uint32_t s_joinedAt = 0;  // когда телефон подключился к точке доступа (0 — не подключён)
+bool s_seen = false;      // страницу настройки открыли
+bool s_hinted = false;    // адрес уже подсказали
+uint32_t s_hintAt = 0;    // когда диктовали последний раз (0 — ещё нет)
+NetworkServer s_homeWeb(80);  // домашняя сеть: ответ — только переадресация
+bool s_homeOn = false;
 Led::Mode s_prevLed = Led::Mode::Idle;
 
 String esc(const String &s) {
@@ -60,6 +67,7 @@ main{max-width:420px;margin:auto}h1{font-size:1.4em;margin:.2em 0 .6em}
 label{display:block;margin:.7em 0 .25em;font-weight:600}small{color:#666}
 input,select{width:100%;box-sizing:border-box;padding:10px;font-size:1em;border:1px solid #ccc;border-radius:9px}
 button{width:100%;padding:12px;font-size:1.05em;border:0;border-radius:10px;background:#6a3df0;color:#fff;margin-top:14px}
+details{margin-top:1em}summary{color:#6a3df0;cursor:pointer}
 .ok{color:#18794e}.bad{color:#b42318}a{color:#6a3df0}</style></head><body><main>)";
 
 const char kTail[] PROGMEM = "</main></body></html>";
@@ -82,23 +90,30 @@ String statusLine() {
 }
 
 // Страница — только для подключённых к точке доступа. WebServer слушает и
-// домашнюю сеть, а там пароль точки никто не спросит
+// домашнюю сеть, а там пароль точки никто не спросит: оттуда — на сервер
 bool fromAp() {
   if (s_web->client().localIP() == IPAddress(192, 168, 4, 1)) return true;
-  s_web->send(403, "text/plain; charset=utf-8", "Откройте страницу через сеть " SETUP_AP_SSID);
+  const String home = Backend::address();
+  if (home.length()) {
+    s_web->sendHeader("Location", home + "/settings", true);
+    s_web->send(302, "text/plain", "");
+  } else {
+    s_web->send(403, "text/plain; charset=utf-8", "Откройте страницу через сеть " SETUP_AP_SSID);
+  }
   return false;
 }
 
 // «Пароль от сети…», цифры по четыре, «Повторяю», ещё раз — под запись, с паузами.
-// withIntro — сначала «Не могу подключиться…». Очередь звука — 48 мест, здесь 35
-void speakPassword(bool withIntro) {
+// intro — фрагмент, который звучит сначала. Очередь звука — 48 мест, здесь 35
+void speakPassword(const char *intro) {
   if (!Voice::has("n0")) {  // прошивка новее фрагментов: нужен uploadfs
     Console::printf("[SETUP] нет голосовых цифр (pio run -t uploadfs) — пароль только здесь\n");
     AudioOut::playError();
     return;
   }
   s_dictating = true;
-  if (withIntro) Voice::say("setup_net");
+  s_hintAt = millis();
+  if (intro) Voice::say(intro);
   Voice::say("setup_pass");
   for (int k = 0; k < 2; k++) {
     AudioOut::tone(0, SETUP_DIGIT_PAUSE_MS);
@@ -114,42 +129,120 @@ void speakPassword(bool withIntro) {
   }
 }
 
+// «Откройте в браузере адрес сфера точка локал»
+void speakAddress() {
+  s_hinted = true;
+  Console::printf("[SETUP] страница не открыта: http://" MDNS_NAME ".local или http://192.168.4.1\n");
+  if (!Voice::has("setup_open")) return;
+  s_dictating = true;
+  s_hintAt = millis();
+  Voice::say("setup_open");
+}
+
+// http://sfera.local в домашней сети: отправить на настройки сервера. Запрос не
+// разбираем и не ждём, loop() не задерживается
+void updateHome(bool on) {
+  static NetworkClient client;
+  static uint32_t since = 0;
+  if (on != s_homeOn) {
+    s_homeOn = on;
+    client.stop();
+    if (on) s_homeWeb.begin();
+    else s_homeWeb.end();
+  }
+  if (!on) return;
+  if (!client) {
+    client = s_homeWeb.accept();
+    since = millis();
+    if (!client) return;
+  }
+  if (!client.available()) {
+    if (!client.connected() || millis() - since > 1000) client.stop();
+    return;
+  }
+  uint8_t skip[256];
+  for (int i = 0; i < 8 && client.available() > 0; i++) client.read(skip, sizeof(skip));
+  const String home = Backend::address();
+  String r;
+  if (home.length()) {
+    r = "HTTP/1.1 302 Found\r\nLocation: " + home + "/settings\r\nContent-Length: 0\r\n";
+  } else {
+    const String text = "Сфера в сети. Адрес сервера не задан.";
+    r = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: " + String(text.length()) +
+        "\r\n";
+    r += "Cache-Control: no-store\r\nConnection: close\r\n\r\n" + text;
+    client.print(r);
+    client.stop();
+    return;
+  }
+  client.print(r + "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+  client.stop();
+}
+
+// Страница открылась на экране (её скрипт): проверочные запросы телефона
+// приходят и без человека, по ним судить нельзя
+void handleSeen() {
+  if (!fromAp()) return;
+  s_seen = true;
+  s_lastActivity = millis();
+  s_web->send(204, "text/plain", "");
+}
+
 void handleRoot() {
   if (!fromAp()) return;
   s_lastActivity = millis();
   if (s_web->hasArg("rescan")) WiFi.scanNetworks(true);
   const int n = WiFi.scanComplete();
-  String b = "<h1>Сфера — настройка</h1><div class=card>" + statusLine() + "</div>";
-  b += "<form class=card method=post action=/save><label>Сеть Wi-Fi <small>(только 2,4 ГГц)</small></label>";
   const String cur = Settings::wifiSsid();
-  if (n == WIFI_SCAN_RUNNING) {
-    b += "<p><small>Ищу сети… <a href=/>обновить</a></small></p><meta http-equiv=refresh content=3>";
-  } else if (n > 0) {
-    b += "<select name=ssid_list onchange=\"document.getElementById('ssid').value=this.value\">";
-    b += "<option value=''>— выберите —</option>";
-    for (int i = 0; i < n; i++) {
-      const String s = WiFi.SSID(i);
-      if (s.isEmpty()) continue;
-      b += "<option value=\"" + esc(s) + "\"" + (s == cur ? " selected" : "") + ">" + esc(s) + " (" +
-           String(WiFi.RSSI(i)) + " дБм)</option>";
-    }
-    b += "</select><small><a href=/?rescan=1>обновить список</a></small>";
-  } else {
-    b += "<p><small>Сети не найдены. <a href=/?rescan=1>Искать снова</a></small></p>";
+  String b = "<h1>Сфера — настройка</h1>";
+  if (!cur.isEmpty() || WiFi.status() == WL_CONNECTED) b += "<div class=card>" + statusLine() + "</div>";
+  b += "<script>fetch('/seen')</script>";
+  if (n == WIFI_SCAN_RUNNING) {  // форму — вместе со списком: обновление стёрло бы введённое
+    sendPage(b + "<div class=card><p>Ищу сети Wi-Fi…</p></div><meta http-equiv=refresh content=3>");
+    return;
   }
-  b += "<label>Имя сети</label><input id=ssid name=ssid required value=\"" + esc(cur) + "\">";
-  b += "<label>Пароль</label><input name=pass type=password autocomplete=off "
-       "placeholder=\"пусто — не менять\">";
+  // Список сетей; имя руками — только для скрытой сети или если список пуст
+  String options;
+  bool listed = false;
+  for (int i = 0; i < n; i++) {
+    const String s = WiFi.SSID(i);
+    bool skip = s.isEmpty();
+    for (int k = 0; k < i && !skip; k++) skip = WiFi.SSID(k) == s;  // несколько точек одной сети
+    if (skip) continue;
+    listed = listed || s == cur;
+    options += "<option value=\"" + esc(s) + "\"" + (s == cur ? " selected" : "") + ">" + esc(s) +
+               (WiFi.RSSI(i) < -75 ? " (слабый сигнал)" : "") + "</option>";
+  }
+  const bool typed = options.isEmpty() || (!cur.isEmpty() && !listed);
+  b += "<form class=card method=post action=/save onsubmit=\"this.b.disabled=true\">";
+  b += "<label>Ваша сеть Wi-Fi <small>(только 2,4 ГГц)</small></label>";
+  if (options.length()) {
+    b += "<select id=list required onchange=pick()><option value=''>— выберите —</option>" + options +
+         "<option value=other" + (typed ? " selected" : "") + ">Другая сеть…</option></select>";
+  } else {
+    b += "<p><small>Сети не найдены.</small></p>";
+  }
+  b += "<small><a href=/?rescan=1>Искать снова</a></small>";
+  b += String("<div id=box") + (typed ? "" : " hidden") + "><label>Имя сети</label><input id=ssid name=ssid value=\"" +
+       esc(cur) + "\" oninput=moved()></div>";
+  b += String("<label>Пароль от неё</label><input name=pass type=password autocomplete=off oninput=moved()") +
+       (cur.isEmpty() ? ">" : " placeholder=\"пусто — не менять\">");
+  b += "<details id=more><summary>Дополнительно: сервер и ключ доступа</summary>";
+  if (Backend::hasKey())
+    b += "<p><small>Если меняете сеть, её пароль или адрес сервера, введите ключ заново: старый колонка сотрёт.</small></p>";
   b += "<label>Сервер дома <small>(IP MiniPC)</small></label><input name=home value=\"" +
        esc(Backend::address()) + "\" placeholder=\"192.168.1.10\">";
   b += "<label>Сервер через интернет</label><input name=remote value=\"" + esc(Backend::remote()) +
        "\" placeholder=\"https://….ts.net\">";
   b += String("<label>Ключ доступа <small>(") + (Backend::hasKey() ? "задан" : "не задан") +
-       ")</small></label><input name=key type=password autocomplete=off placeholder=\"пусто — не менять\">";
-  if (Backend::hasKey())
-    b += "<small>Если меняете сеть, её пароль или адрес сервера, введите ключ заново: старый колонка сотрёт.</small>";
-  b += "<button>Сохранить и подключиться</button></form>";
+       ")</small></label><input name=key type=password autocomplete=off placeholder=\"пусто — не менять\"></details>";
+  b += "<button name=b>Подключить</button></form>";
   b += "<p><small>Сеть «" SETUP_AP_SSID "» выключится сама, когда колонка подключится к Wi-Fi.</small></p>";
+  // moved(): ключ сотрётся — показать, где его ввести
+  b += String("<script>const $=i=>document.getElementById(i);function moved(){") +
+       (Backend::hasKey() ? "$('more').open=true" : "") +
+       "}function pick(){const l=$('list'),o=l.selectedIndex==l.options.length-1;$('box').hidden=!o;"
+       "$('ssid').value=o?'':l.value;moved()}</script>";
   sendPage(b);
 }
 
@@ -259,27 +352,46 @@ bool Portal::start(const char *reason) {
     s_web->on("/", HTTP_GET, handleRoot);
     s_web->on("/save", HTTP_POST, handleSave);
     s_web->on("/status", HTTP_GET, handleStatus);
+    s_web->on("/seen", HTTP_GET, handleSeen);
     s_web->onNotFound(handleOther);
   }
   if (!s_dns) s_dns = new DNSServer();
   s_dns->start(53, "*", IPAddress(192, 168, 4, 1));
+  updateHome(false);  // порт 80 нужен странице настройки
   s_web->begin();
   WiFi.scanNetworks(true);  // список сетей для страницы — в фоне
   s_manual = strcmp(reason, "по команде") == 0;
   s_lastActivity = millis();
-  s_savedAt = s_stopAt = 0;
+  s_savedAt = s_stopAt = s_joinedAt = 0;
+  s_seen = s_hinted = false;
   s_prevLed = Led::Mode::Idle;
   Led::setMode(Led::Mode::Setup);
-  Console::printf("[SETUP] точка доступа «%s» (пароль %s) → http://192.168.4.1 — %s\n", SETUP_AP_SSID, s_pass,
+  Console::printf("[SETUP] точка доступа «%s» (пароль %s) → http://" MDNS_NAME ".local или http://192.168.4.1 — %s\n", SETUP_AP_SSID, s_pass,
                   reason);
-  speakPassword(!s_manual);
+  s_hintAt = 0;
+  // Настроенный Wi-Fi пропал — молчим: подскажем, когда попросят онлайн-функцию
+  if (s_manual) speakPassword(nullptr);
+  else if (Settings::wifiSsid().isEmpty()) speakPassword(Voice::has("setup_hello") ? "setup_hello" : "setup_net");
   return true;
 }
 
-bool Portal::sayPassword() {
-  if (!s_active || s_savedAt || WiFi.softAPgetStationNum() > 0) return false;
-  speakPassword(false);
+// Сеть только что сохранили, колонка к ней подключается. Не вышло (неверный
+// пароль) — подсказки снова нужны
+static bool connecting() { return s_savedAt && millis() - s_savedAt < SETUP_CONNECT_MS; }
+
+static bool speakHint(const char *intro) {
+  if (!s_active || s_stopAt || connecting()) return false;
+  if (WiFi.softAPgetStationNum() > 0) speakAddress();
+  else speakPassword(intro);
   return true;
+}
+
+bool Portal::offerSetup() { return speakHint("setup_net"); }
+
+bool Portal::repeatHint() {
+  const bool settingUp = s_manual || Settings::wifiSsid().isEmpty() || WiFi.softAPgetStationNum() > 0 ||
+                         (s_hintAt && millis() - s_hintAt < SETUP_REPEAT_MS);
+  return settingUp && speakHint(nullptr);
 }
 
 bool Portal::dictating() { return s_dictating && AudioOut::isBusy(); }
@@ -306,7 +418,15 @@ void Portal::update(uint32_t) {
   if (connected) s_offlineSince = 0;
   else if (!s_offlineSince) s_offlineSince = now ? now : 1;
 
+  // Имя sfera.local — с первого подключения к любой сети
+  static bool mdns = false;
+  if (!mdns && (s_active || online())) {
+    mdns = true;
+    if (!MDNS.begin(MDNS_NAME)) Console::printf("[NET] имя " MDNS_NAME ".local не работает: mDNS не запустился\n");
+  }
+
   if (!s_active) {
+    updateHome(online());
     // Сеть не настроена — сразу; не подключается — через SETUP_AUTO_AFTER_MS
     const bool noCreds = Settings::wifiSsid().isEmpty();
     if ((noCreds && now > 5000) || (s_offlineSince && now - s_offlineSince > SETUP_AUTO_AFTER_MS)) {
@@ -332,8 +452,14 @@ void Portal::update(uint32_t) {
   // Подключён телефон — ждём его, сколько нужно
   if (WiFi.softAPgetStationNum() > 0) {
     s_lastActivity = now;
+    if (!s_joinedAt) {
+      s_joinedAt = now ? now : 1;
+      if (dictating()) AudioOut::stop();  // пароль уже введён — дальше не диктуем
+    }
+    if (!s_seen && !s_hinted && !s_savedAt && now - s_joinedAt > SETUP_HINT_AFTER_MS && !AudioOut::isBusy()) speakAddress();
     return;
   }
+  s_joinedAt = 0;
   // Никто не пользуется страницей, а Wi-Fi работает — выключить
   const uint32_t idle = s_manual ? SETUP_MANUAL_IDLE_MS : SETUP_IDLE_MS;
   if (connected && now - s_lastActivity > idle) {

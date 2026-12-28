@@ -9,6 +9,7 @@
 #include "driver/i2s_std.h"
 #include "hal/gpio_ll.h"
 #include "log.h"
+#include "mulaw.h"
 
 namespace {
 
@@ -154,10 +155,15 @@ void writeFile(const Item &it) {
     return;
   }
   const float gain = s_gain;
+  const size_t pathLen = strlen(it.path);
+  const bool ulaw = pathLen > 3 && !strcmp(it.path + pathLen - 3, ".ul");
+  auto *raw = reinterpret_cast<uint8_t *>(mono);
   while (!s_abort) {
-    const int got = f.read(reinterpret_cast<uint8_t *>(mono), sizeof(mono));
+    // µ-law — байт на отсчёт: читаем во вторую половину и разворачиваем на месте
+    const int got = ulaw ? f.read(raw + CHUNK, CHUNK) : f.read(raw, sizeof(mono));
     if (got <= 0) break;
-    const size_t n = got / 2;
+    const size_t n = ulaw ? got : got / 2;
+    if (ulaw) Mulaw::decodeInPlace(raw, CHUNK, n);
     for (size_t k = 0; k < n; k++) {
       const int16_t s = (int16_t)(mono[k] * gain);
       buf[2 * k] = s;

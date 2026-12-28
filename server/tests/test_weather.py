@@ -160,3 +160,31 @@ def test_city_named_only_when_other(monkeypatch):
     assert replies.weather_reply("Москве", "now", "Батуми").startswith("Сейчас в Москве семнадцать")
     assert replies.weather_reply("Москве", "tomorrow", "Батуми").startswith("Завтра в Москве днём")
     assert replies.weather_reply("Кукуево", "now", "Батуми") == "Не нашла город Кукуево."
+
+
+def test_board_gets_home_city(monkeypatch):
+    """Колонка получает координаты города, не дожидаясь геокодера."""
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from sfera_server import app as server
+    from sfera_server import weather
+
+    asked = []
+
+    class Reply:
+        def raise_for_status(self): pass
+        def json(self): return {"results": [{"name": "Тестоград", "latitude": 10.12345, "longitude": 20.98765}]}
+
+    monkeypatch.setattr(weather, "_geo_cache", {})
+    monkeypatch.setattr(weather.httpx, "get", lambda *a, **k: asked.append(1) or Reply())
+    monkeypatch.setattr(server.CONFIG, "city", "Тестоград")
+    c = TestClient(server.app)
+    assert "geo" not in c.post("/v1/board", json={"version": "0"}).json()
+    for _ in range(100):
+        if weather._geo_cache:
+            break
+        time.sleep(0.01)
+    assert c.post("/v1/board", json={"version": "0"}).json()["geo"] == {"lat": 10.12, "lon": 20.99}
+    assert len(asked) == 1

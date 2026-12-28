@@ -67,9 +67,18 @@ bool listen();                         // записать фразу до ко�
 bool askText(const char *text);        // /v1/text (отладка без голоса)
 bool intent(const char *json);         // /v1/intent
 bool say(const char *text);            // /v1/say
+// Озвучить текст и сохранить в файл LittleFS (.ul, µ-law) — напоминания звучат и
+// без сервера. В свободное время, разговору не мешает. false — прошлый ещё
+// качается; итог — voiceSaved()
+bool saveVoice(const char *text, const char *path);
+enum class SaveState : uint8_t { None, Running, Done, Failed };
+SaveState voiceSaved();  // Done и Failed — один раз
 // Разговор закончен на плате («Отбой» узнала модель команд): сервер стирает
 // память разговора для LLM. Ответа нет, текущий запрос не отменяется
 bool endDialog();                      // /v1/dialog/end
+
+// Сервер прислал координаты своего города (раз в опрос)
+bool takeHome(float &lat, float &lon);
 
 // Текущий запрос больше не нужен (запись прерывается, ответ выбрасывается)
 void cancel();

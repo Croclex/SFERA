@@ -10,6 +10,7 @@
 #include "config.h"
 #include "detector.h"
 #include "led.h"
+#include "local_weather.h"
 #include "log.h"
 #include "ota.h"
 #include "radio.h"
@@ -48,8 +49,8 @@ bool s_ringUnsure = false;
 // Сервер задал вопрос («Когда напомнить?»): следующая фраза — ответ на него,
 // его разбирает сервер. Модель слышит в «Отмена» команду «Отмени таймер»
 bool s_answering = false;
-// После wake word ещё ничего не сделано: промолчать при включённой точке
-// доступа — попросить повторить её пароль
+// После wake word ещё ничего не сделано: промолчать, пока настраивают Wi-Fi, —
+// попросить повторить пароль или адрес
 bool s_onlyWake = false;
 uint32_t s_wakePos = 0;  // позиция звука в этот момент
 
@@ -112,6 +113,10 @@ void runCommand(const Command *cmd, const DetectionEvent &ev) {
   AudioOut::playOk();
   const uint32_t gen0 = Backend::generation();
   const uint32_t busyMs = cmd->run();  // мигания команды начнутся после вспышки
+  if (Portal::dictating()) {  // погода без Wi-Fi: вместо ответа — как его настроить
+    enterWaitWake();
+    return;
+  }
   // «Стоп», «Хватит», «Отбой» — прервать звук и закончить разговор
   if (!strcmp(cmd->label, "stop")) {
     Console::printf("[ASR] конец разговора → жду wake word\n");
@@ -127,6 +132,15 @@ void runCommand(const Command *cmd, const DetectionEvent &ev) {
   // таймера): новый запрос отменил бы её, а запись начнётся после ответа
   if (Backend::generation() == gen0) s_wantPhrase = true;
   Console::printf("[ASR] жду следующую команду %d с\n", LISTEN_WINDOW_MS / 1000);
+}
+
+// Модель услышала «погоду» в короткой фразе, которая уходит на сервер: не
+// ответит — плата спросит прогноз сама. Длинные не берём: там может быть другой
+// город или другой вопрос
+void rememberWeather(const char *label, const Backend::PhraseInfo &p) {
+  if (p.durMs > LOCAL_CMD_MAX_MS || s_answering) return;
+  if (!strcmp(label, "weather_now")) LocalWeather::remember(false, p.gen);
+  else if (!strcmp(label, "weather_tomorrow")) LocalWeather::remember(true, p.gen);
 }
 
 // Пока колонка ждёт ответа на свой вопрос, сама она понимает только «Стоп»
@@ -194,6 +208,7 @@ void decidePhrase() {
   }
   if (cmd && cmd->viaServer) {
     Console::printf("[ASR] фраза %.1f с — «%s» → сервер (поймёт город и день)\n", sec, cmd->phrase);
+    rememberWeather(cand.label, p);
     Backend::decide(p.gen, true);
     return;
   }
@@ -254,9 +269,14 @@ void handle(const DetectionEvent &ev, uint32_t now) {
                       ev.confidence, LISTEN_WINDOW_MS / 1000);
       if (phraseActive()) Backend::cancel();
       s_phraseGen = 0;
+      const bool setup = Portal::dictating();
       AudioOut::stop();
       AudioOut::playWake();
       enterListening(now);
+      if (setup) {  // промолчат — диктовка начнётся заново (update)
+        s_onlyWake = true;
+        s_wakePos = Detector::processedPos();
+      }
       startPhrase();
       return;
     }
@@ -327,6 +347,7 @@ void handle(const DetectionEvent &ev, uint32_t now) {
       // модель в тишине и шуме иногда слышит «стоп» — не отменять запрос
       if (p.state == Backend::PhraseState::Sent && phraseActive()) {
         Console::printf("[ASR] '%s' %.2f пропущено: жду ответа сервера\n", ev.label, ev.confidence);
+        rememberWeather(ev.label, p);
         return;
       }
       // Фраза ещё пишется или ждёт решения: команда — кандидат
@@ -483,6 +504,10 @@ void handleResult(Backend::Result &r, uint32_t now) {
     Backend::freeAudio(r);
     return;
   }
+  if (r.kind == Backend::Kind::Reply && Alarms::reminderReply(r.gen, r.ok) && !r.ok) {
+    Backend::freeAudio(r);
+    return;  // вместо голоса — звонок
+  }
   if (mine) s_phraseGen = 0;
   if (mine && r.ok) s_onlyWake = false;
   if (mine) s_answering = r.ok && r.ask;
@@ -509,8 +534,9 @@ void handleResult(Backend::Result &r, uint32_t now) {
       AudioOut::playError();
       return;
     }
-    // Дальше не слушаем: под телевизор колонка повторяла бы это без конца
-    Commands::sayOffline();
+    // Дальше не слушаем: под телевизор колонка повторяла бы это без конца.
+    // Погоду для своего города плата узнает и без сервера
+    if (!LocalWeather::recall(r.gen)) Commands::sayOffline();
     enterWaitWake();
     return;
   }
@@ -641,12 +667,12 @@ void Assistant::update(uint32_t now) {
     Console::printf("[ASR] %d с без команд → жду wake word\n", LISTEN_WINDOW_MS / 1000);
     if (Alarms::held() && s_ringUnsure) {
       Alarms::resume();
-    } else if (s_onlyWake && !Alarms::ringing() && Portal::sayPassword()) {
-      Console::printf("[SETUP] повторяю пароль сети для настройки\n");
     } else if (s_onlyWake && !Alarms::ringing() && WiFi.status() != WL_CONNECTED && spokeAfterWake()) {
       // Без Wi-Fi фразы не пишутся: команду модель узнала бы сама
       Console::printf("[NET] фразу не разобрать: нет Wi-Fi\n");
       Commands::sayOffline();
+    } else if (s_onlyWake && !Alarms::ringing() && Portal::repeatHint()) {
+      Console::printf("[SETUP] повторяю подсказку для настройки\n");
     } else {
       // Разбудили во время звонка и ничего не сказали — человек проснулся
       Alarms::stopRinging();

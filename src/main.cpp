@@ -18,6 +18,7 @@
 #include "config.h"
 #include "detector.h"
 #include "led.h"
+#include "local_weather.h"
 #include "log.h"
 #include "ota.h"
 #include "radio.h"
@@ -145,12 +146,14 @@ static void printHelp() {
       "  tz <POSIX TZ> — часовой пояс, например tz <+04>-4 (Тбилиси)\n"
       "  vol [1-16]    — громкость\n"
       "  say <id …>    — произнести фрагменты, например: say now h14 m25\n"
+      "  weather [tomorrow] — погода без сервера, weather home <широта>,<долгота> — город\n"
       "  server        — адреса сервера MiniPC и их состояние\n"
       "  server <IP>[:порт] — домашний адрес (порт по умолчанию 8765), server off — забыть\n"
       "  server remote <https://…> — адрес через интернет (Tailscale Funnel), off — забыть\n"
       "  server key <ключ> — ключ доступа (SFERA_KEY сервера), off — удалить\n"
       "  ask <текст>   — отправить фразу на сервер текстом, как будто её сказали\n"
       "  alarm         — будильники и таймер\n"
+      "  remind <сек> <текст> — напоминание (проверка)\n"
       "  alarm ЧЧ:ММ   — поставить будильник (ближайшее такое время)\n"
       "  alarm del ЧЧ:ММ | clear | stop — удалить / удалить все / выключить звонок\n"
       "  timer <сек>   — таймер, timer off — отменить\n"
@@ -376,7 +379,25 @@ static void handleLine(char *line) {
   else if (!strcmp(line, "say") && arg && *arg) Voice::say(arg);
   else if (!strcmp(line, "server")) handleServer(arg);
   else if (!strcmp(line, "ask") && arg && *arg) handleAsk(arg);
-  else if (!strcmp(line, "alarm")) handleAlarm(arg);
+  else if (!strcmp(line, "weather")) {
+    float lat, lon;
+    if (arg && sscanf(arg, "home %f,%f", &lat, &lon) == 2) LocalWeather::setHome(lat, lon);
+    LocalWeather::printStatus();
+    if ((!arg || strncmp(arg, "home", 4)) && !LocalWeather::start(arg && !strcmp(arg, "tomorrow")))
+      Console::printf("[WX] не могу: нет города или Wi-Fi, или запрос уже идёт\n");
+  } else if (!strcmp(line, "alarm")) handleAlarm(arg);
+  else if (!strcmp(line, "remind")) {
+    int sec = 0, at = 0;
+    if (arg) sscanf(arg, "%d %n", &sec, &at);
+    if (sec <= 0 || !at || !arg[at]) {
+      Console::printf("Формат: remind <секунд> <текст>\n");
+    } else {
+      const time_t when = time(nullptr) + sec;
+      tm t;
+      localtime_r(&when, &t);
+      Alarms::add(t.tm_hour, t.tm_min, "today", arg + at, t.tm_sec);
+    }
+  }
   else if (!strcmp(line, "timer")) handleTimer(arg);
   else if (!strcmp(line, "bt")) handleBt(arg);
   else if (!strcmp(line, "aec") && arg && !strcmp(arg, "cal")) {
@@ -493,6 +514,9 @@ void loop() {
     snprintf(text, sizeof(text), "Станция %s сейчас не отвечает.", deadStation);
     if (!Backend::say(text)) AudioOut::playError();
   }
+  float lat, lon;
+  if (Backend::takeHome(lat, lon)) LocalWeather::setHome(lat, lon);
+  LocalWeather::update();
   Assistant::update(now);  // светодиод обновляет своя задача (led.cpp)
   delay(5);
 }

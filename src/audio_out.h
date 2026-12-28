@@ -5,7 +5,7 @@
 #include "audio_stream.h"
 
 // Два MAX98357 на I2S1: звуковые сигналы (тоны) и голосовые фрагменты из
-// LittleFS (PCM 16 кГц моно, tools/build_voice.py). Всё ставится в одну
+// LittleFS (µ-law или PCM, 16 кГц моно, tools/build_voice.py). Всё ставится в одну
 // очередь и играется по порядку отдельной задачей.
 namespace AudioOut {
 bool begin();
@@ -13,7 +13,7 @@ bool begin();
 // Поставить тон в очередь (freqHz = 0 — пауза). Не блокирует.
 void tone(uint16_t freqHz, uint16_t ms);
 
-// Поставить в очередь PCM-файл из LittleFS. false, если очередь полна.
+// Поставить в очередь файл из LittleFS: .ul — µ-law, иначе PCM 16 бит. false, если очередь полна.
 bool playFile(const char *path);
 
 // Поставить в очередь PCM 16 кГц моно из памяти (ответ сервера). Буфер

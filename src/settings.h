@@ -26,6 +26,9 @@ void setServerKey(const String &key);
 
 bool btWired();  // Bluetooth-колонка подключена проводами (bt_speaker.cpp)
 void setBtWired(bool on);
+// Город для погоды без сервера: «широта,долгота», пусто — не задан
+String home();
+void setHome(const String &latLon);
 bool btSync();  // «Громче» и «Тише» меняют и громкость Bluetooth-колонки
 void setBtSync(bool on);
 

@@ -7,10 +7,22 @@
 #include "log.h"
 
 namespace {
-constexpr uint32_t BYTES_PER_MS = SPK_SAMPLE_RATE * 2 / 1000;  // PCM 16 бит моно
+constexpr uint32_t SAMPLES_PER_MS = SPK_SAMPLE_RATE / 1000;
 
-void pathOf(const char *id, size_t len, char *out, size_t outSize) {
-  snprintf(out, outSize, VOICE_DIR "/%.*s.pcm", (int)len, id);
+// Файл фрагмента: .ul — µ-law (байт на отсчёт), .pcm — 16 бит: такие остаются
+// на плате, если прошивка обновилась по воздуху, а uploadfs ещё не делали.
+// Возвращает длительность, мс; 0 — фрагмента нет
+uint32_t find(const char *id, size_t len, char *out, size_t outSize) {
+  for (const char *ext : {"ul", "pcm"}) {
+    snprintf(out, outSize, VOICE_DIR "/%.*s.%s", (int)len, id, ext);
+    if (!LittleFS.exists(out)) continue;
+    File f = LittleFS.open(out, "r");
+    if (!f) continue;
+    const uint32_t samples = ext[0] == 'u' ? f.size() : f.size() / 2;
+    f.close();
+    return max<uint32_t>(samples / SAMPLES_PER_MS, 1);
+  }
+  return 0;
 }
 }  // namespace
 
@@ -24,14 +36,12 @@ uint32_t Voice::say(const char *ids) {
     while (*e && *e != ' ') e++;
     if (e > p) {
       char path[32];
-      pathOf(p, e - p, path, sizeof(path));
-      File f = LittleFS.open(path, "r");
-      if (f) {
-        total += f.size() / BYTES_PER_MS;
-        f.close();
+      const uint32_t ms = find(p, e - p, path, sizeof(path));
+      if (ms) {
+        total += ms;
         AudioOut::playFile(path);
       } else {
-        Console::printf("[VOICE] нет фрагмента %s\n", path);
+        Console::printf("[VOICE] нет фрагмента %.*s\n", (int)(e - p), p);
         missing = true;
       }
     }
@@ -57,8 +67,7 @@ uint32_t Voice::sayDate(const tm &t) {
 
 bool Voice::has(const char *id) {
   char path[32];
-  pathOf(id, strlen(id), path, sizeof(path));
-  return LittleFS.exists(path);
+  return find(id, strlen(id), path, sizeof(path)) > 0;
 }
 
 size_t Voice::count() {

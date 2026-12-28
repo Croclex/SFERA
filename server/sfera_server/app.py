@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import __version__, clarify, mulaw, noise, radio, replies, rules, runtime, telegram
+from . import __version__, clarify, mulaw, noise, radio, replies, rules, runtime, telegram, weather
 from .config import CONFIG
 from .dialog import Dialog
 from .rules import Parsed
@@ -427,7 +427,10 @@ def dialog_end() -> dict:
 def board(body: dict = Body(...)) -> dict:
     """Колонка раз в 30 с сообщает о себе (версия, IP, «только что включилась»,
     отчёт об обновлении) и забирает команду из бота Telegram (docs/PROTOCOL.md)."""
-    return BOT.board_poll(body)
+    ans = BOT.board_poll(body)
+    if geo := weather.home(CONFIG.city):
+        ans["geo"] = geo  # погода без сервера
+    return ans
 
 
 @app.get("/v1/aec")

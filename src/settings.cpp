@@ -59,6 +59,9 @@ void Settings::setServerKey(const String &key) {
   else s_prefs.putString("skey", key);
 }
 
+String Settings::home() { return s_prefs.isKey("home") ? s_prefs.getString("home") : String(); }
+void Settings::setHome(const String &latLon) { s_prefs.putString("home", latLon); }
+
 bool Settings::btWired() { return s_prefs.getBool("btw", false); }
 void Settings::setBtWired(bool on) { s_prefs.putBool("btw", on); }
 bool Settings::btSync() { return s_prefs.getBool("bts", true); }
