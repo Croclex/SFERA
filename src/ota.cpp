@@ -197,7 +197,12 @@ bool fetchLatest() {
 }
 
 void checkTask(void *) {
-  if (!fetchLatest()) {
+  bool ok;
+  {  // vTaskDelete деструкторов не вызывает — закрыть до него
+    Backend::Quiet quiet(QUIET_WAIT_OTA_MS);  // память — для своего TLS-соединения
+    ok = fetchLatest();
+  }
+  if (!ok) {
     s_outcome = Outcome::CheckFailed;
   } else if (compareVersions(s_rel.tag, SFERA_VERSION_NUM) <= 0) {
     s_outcome = Outcome::UpToDate;
@@ -345,7 +350,12 @@ void installTask(void *) {
   size_t sigLen = 0;
   const uint32_t t0 = millis();
   Console::printf("[OTA] скачиваю %s %s (%lu КБ)\n", kBinName, s_rel.tag, (unsigned long)(s_rel.size / 1024));
-  if (downloadSignature(sig, sizeof(sig), sigLen) && downloadFirmware(sig, sigLen)) {
+  bool ok;
+  {
+    Backend::Quiet quiet(QUIET_WAIT_OTA_MS);
+    ok = downloadSignature(sig, sizeof(sig), sigLen) && downloadFirmware(sig, sigLen);
+  }
+  if (ok) {
     Console::printf("[OTA] подпись верна, прошивка записана за %lu с\n", (unsigned long)((millis() - t0) / 1000));
     s_outcome = Outcome::Installed;
   } else {

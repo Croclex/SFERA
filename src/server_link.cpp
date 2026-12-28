@@ -1338,7 +1338,7 @@ bool saveVoiceNow() {
   return ok;
 }
 
-std::atomic<bool> s_quiet{false};     // Backend::Quiet: сами на сервер не ходим
+std::atomic<int> s_quiet{0};           // сколько Backend::Quiet живо: сами на сервер не ходим
 std::atomic<bool> s_released{false};  // соединения для него закрыты
 
 void serverTask(void *) {
@@ -1357,6 +1357,8 @@ void serverTask(void *) {
       continue;
     }
     if (q.type == Type::Release) {
+      // Отчёт для Telegram («нашла новую версию») — до паузы: после неё перезагрузка
+      if (s_report[0]) maybeBoardPoll();
       for (int t : {LOCAL, REMOTE}) s_session->drop(t);
       s_released = true;
       continue;
@@ -1370,18 +1372,18 @@ void serverTask(void *) {
 
 }  // namespace
 
-Backend::Quiet::Quiet() {
-  s_quiet = true;
+Backend::Quiet::Quiet(uint32_t waitMs) {
+  s_quiet++;
   s_released = false;
-  static Request q;  // большая структура — не на стеке задачи; Quiet — один за раз
+  static Request q;  // большая структура — не на стеке задачи; содержимое всегда одно
   q.type = Type::Release;
   // Очередь занята — человек уже просит что-то ещё, ему и уступаем
   if (xQueueSend(s_requests, &q, 0) != pdTRUE) return;
   const uint32_t t0 = millis();
-  while (!s_released && millis() - t0 < QUIET_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(10));
+  while (!s_released && millis() - t0 < waitMs) vTaskDelay(pdMS_TO_TICKS(10));
 }
 
-Backend::Quiet::~Quiet() { s_quiet = false; }
+Backend::Quiet::~Quiet() { s_quiet--; }
 
 namespace {
 bool submit(Type type, const char *body) {
