@@ -114,6 +114,11 @@ struct PhraseInfo {
   uint32_t endMs;       // от Recorded: millis() конца записи
   uint32_t speechFrom;  // от Recorded: позиции AudioIn начала и конца речи
   uint32_t speechTo;
+  // Звук короче UTT_MIN_SPEECH_MS, который запись сочла стуком, — может быть
+  // короткое «Стоп». Записан после того, как стих звук самой колонки
+  bool hasShort;
+  uint32_t shortFrom;
+  uint32_t shortTo;
 };
 PhraseInfo phrase();
 // Решение по записанной фразе gen. Без решения за PHRASE_DECIDE_TIMEOUT_MS

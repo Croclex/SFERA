@@ -37,6 +37,9 @@ bool s_hasCandidate = false;
 // так бывает на вопросах («Сколько будет девять на девять»), а у настоящей
 // команды метка одна — такую фразу решает сервер
 bool s_mixedCandidates = false;
+// Фраза, в которой модель неуверенно узнала «Стоп», — на проверке у сервера
+uint32_t s_unsureStopGen = 0;
+DetectionEvent s_unsureStop{};
 // Фраза, по которой решение уже принято: поздние события из той же речи
 // (модель узнаёт команду ~через 1 с после её конца) не нужны
 uint32_t s_decidedGen = 0;
@@ -151,7 +154,8 @@ bool localAllowed(const char *label) { return !s_answering || !strcmp(label, "st
 // позже конца речи).
 //   модель не узнала команду и слышит фон  → никуда
 //   длиннее команды                        → сервер
-//   модель узнала команду                  → плата (погода — сервер: поймёт город)
+//   модель узнала команду                  → плата (погода — сервер: поймёт город;
+//                                            неуверенное «Стоп» — тоже сервер)
 //   не узнана, но речь                     → сервер
 void decidePhrase() {
   if (!s_phraseGen || s_decidedGen == s_phraseGen) return;
@@ -209,6 +213,14 @@ void decidePhrase() {
   if (cmd && cmd->viaServer) {
     Console::printf("[ASR] фраза %.1f с — «%s» → сервер (поймёт город и день)\n", sec, cmd->phrase);
     rememberWeather(cand.label, p);
+    Backend::decide(p.gen, true);
+    return;
+  }
+  // Во время звонка не ждём: «Стоп» выключает его сразу
+  if (cmd && !strcmp(cand.label, "stop") && cand.confidence < STOP_LOCAL_CONF && !Alarms::ringing()) {
+    Console::printf("[ASR] фраза %.1f с — неуверенное «Стоп» %.2f → сервер\n", sec, cand.confidence);
+    s_unsureStopGen = p.gen;
+    s_unsureStop = cand;
     Backend::decide(p.gen, true);
     return;
   }
@@ -339,6 +351,22 @@ void handle(const DetectionEvent &ev, uint32_t now) {
       // Запись идёт, а речи нет: модель узнала команду в хвосте собственного
       // ответа колонки (окно модели 2 с захватывает звук до начала записи)
       if (p.state == Backend::PhraseState::Waiting) {
+        // Но если в окне модели есть звук, который запись отбросила как слишком
+        // короткий, это слово человека: живая проверка — «Стоп» 0,99, громких
+        // кадров 0,1 с. Уверенную команду выполнит decidePhrase
+        const bool shortWord = p.hasShort && (int32_t)(ev.pos - p.shortFrom) > 0 &&
+                               (int32_t)(ev.pos - p.shortTo) < (int32_t)(2 * AUDIO_SAMPLE_RATE);
+        if (shortWord && cmd && ev.confidence >= LOCAL_FALLBACK_CONF && localAllowed(ev.label)) {
+          s_candidate = ev;
+          s_hasCandidate = true;
+          Console::printf("[ASR] '%s' %.2f — короткое слово\n", ev.label, ev.confidence);
+          return;
+        }
+        if (shortWord) {
+          Console::printf("[ASR] '%s' %.2f пропущено: звук слишком короткий, а уверенности мало\n", ev.label,
+                          ev.confidence);
+          return;
+        }
         Console::printf("[ASR] '%s' %.2f пропущено: речи не слышно — это хвост ответа колонки\n", ev.label,
                         ev.confidence);
         return;
@@ -532,6 +560,13 @@ void handleResult(Backend::Result &r, uint32_t now) {
     // Во время звонка — только гудок: звонок после непонятой фразы продолжится
     if (!r.noServer || Alarms::ringing()) {
       AudioOut::playError();
+      return;
+    }
+    // Проверить «Стоп» не у кого — верим модели
+    if (mine && s_unsureStopGen && s_unsureStopGen == r.gen) {
+      s_unsureStopGen = 0;
+      Console::printf("[ASR] сервер не ответил → «Стоп» выполняет плата\n");
+      runCommand(Commands::find(s_unsureStop.label), s_unsureStop);
       return;
     }
     // Дальше не слушаем: под телевизор колонка повторяла бы это без конца.

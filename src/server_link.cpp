@@ -65,6 +65,9 @@ std::atomic<uint32_t> s_capDurMs{0};
 std::atomic<uint32_t> s_capEndMs{0};
 std::atomic<uint32_t> s_capFrom{0};
 std::atomic<uint32_t> s_capTo{0};
+std::atomic<uint32_t> s_shortFrom{0};
+std::atomic<uint32_t> s_shortTo{0};
+std::atomic<bool> s_hasShort{false};
 // Решение Assistant по записанной фразе: сначала код, потом номер запроса
 std::atomic<uint8_t> s_decSend{0};
 std::atomic<uint32_t> s_decGen{0};
@@ -123,6 +126,7 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
   const int back = Aec::enabled() ? UTT_LOOKBACK_MS / (int)FRAME_MS : 0;
   uint32_t cursor = AudioIn::position() - back * FRAME;
   const uint32_t base = cursor;  // позиция AudioIn кадра 0
+  s_hasShort = false;
   s_capGen = gen;
   setCapture(Backend::PhraseState::Waiting);
   // Отметка для лога: до неё колонка ждала, пока доиграет её собственный звук
@@ -193,6 +197,9 @@ bool capture(uint32_t gen, Result &r, int16_t *&buf, size_t &from, size_t &count
     if ((int)i - UTT_HOLD_FRAMES >= start) upReady(((int)i - UTT_HOLD_FRAMES) * FRAME);
     if (quiet * FRAME_MS >= UTT_END_SILENCE_MS) {
       if (speech * FRAME_MS >= UTT_MIN_SPEECH_MS) break;
+      s_shortFrom = base + start * FRAME;
+      s_shortTo = base + (i - quiet + 1) * FRAME;
+      s_hasShort = true;
       start = -1;  // короткий стук, а не речь — ждём дальше
       loudRun = 0;
       setCapture(Backend::PhraseState::Waiting);
@@ -1529,6 +1536,9 @@ Backend::PhraseInfo Backend::phrase() {
   p.endMs = s_capEndMs.load();
   p.speechFrom = s_capFrom.load();
   p.speechTo = s_capTo.load();
+  p.hasShort = s_hasShort.load();
+  p.shortFrom = s_shortFrom.load();
+  p.shortTo = s_shortTo.load();
   return p;
 }
 
