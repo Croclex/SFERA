@@ -65,6 +65,20 @@ uint32_t Voice::sayDate(const tm &t) {
   return say(ids);
 }
 
+uint32_t Voice::sayTimerLeft(int32_t seconds) {
+  if (seconds < 1) seconds = 1;
+  if (seconds >= 120) seconds = (seconds + 30) / 60 * 60;
+  const int h = seconds / 3600, m = seconds / 60 % 60, s = seconds % 60;
+  if (h > 23 || !has("timer_in") || (s && !has("s01"))) return 0;
+  char ids[32];
+  int n = snprintf(ids, sizeof(ids), "timer_in");
+  if (h) n += snprintf(ids + n, sizeof(ids) - n, " h%02d", h);
+  if (m) n += snprintf(ids + n, sizeof(ids) - n, " m%02d", m);
+  if (s) snprintf(ids + n, sizeof(ids) - n, " s%02d", s);
+  Console::printf("[TIMER] осталось %d:%02d:%02d\n", h, m, s);
+  return say(ids);
+}
+
 bool Voice::has(const char *id) {
   char path[32];
   return find(id, strlen(id), path, sizeof(path)) > 0;

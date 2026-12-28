@@ -199,16 +199,11 @@ static uint32_t cmdCancelTimer() {
 static uint32_t cmdTimerLeft() {
   const int32_t left = Alarms::timerLeft();
   if (left < 0) return Voice::say("no_timer");
+  if (const uint32_t ms = Voice::sayTimerLeft(left)) return ms;
+  // Фрагментов ещё нет (прошивка обновилась по воздуху) — голосом сервера
   char json[64];
   snprintf(json, sizeof(json), "{\"intent\":\"timer_left\",\"seconds\":%ld}", (long)left);
   if (Backend::intent(json)) return 0;
-  // Без сервера — минуты фрагментами («пять минут»)
-  const int m = (left + 59) / 60;
-  if (m < 60) {
-    char ids[8];
-    snprintf(ids, sizeof(ids), "m%02d", m);
-    return Voice::say(ids);
-  }
   return done();
 }
 
