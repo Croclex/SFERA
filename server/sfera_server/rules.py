@@ -377,6 +377,8 @@ KEYS_MISHEARD = {"ключи", "ключ", "ключите", "ключить"}  
 # «Выключи радио» → «Выключи радиум» (живой лог)
 RADIO_MISHEARD = {"радиум", "радиом", "радия", "радиа", "радию", "радиу"}
 FM_MISHEARD = {"фамилия", "фамилии"}  # «радио Бизнес ФМ» → «радиобизнеса фамилия»
+# «радио Маяк» → «радиумоя», «радио моя» (живой лог); только сразу после «радио»
+MAYAK_MISHEARD = {"моя", "мояк", "маяк", "маэк", "маят", "маяки"}
 RADIO_WHOLE = ("станц", "приемник", "приёмник", "волн", "эфир", "передач", "управл", "актив", "техник")
 NEXT_STEMS = ("следующ", "друг", "переключ", "смени", "поменя")
 RADIO_FILLER = {"пожалуйста", "мне", "нам", "сфера", "на", "какое", "нибудь", "какую", "любое", "любую", "ну", "а",
@@ -394,6 +396,10 @@ def _radio_words(toks: list) -> list:
     for t in toks:
         if t in RADIO_MISHEARD:
             out.append("радио")
+        elif isinstance(t, str) and t.startswith(("радиу", "радио")) and t[5:] in MAYAK_MISHEARD:
+            out += ["радио", "маяк"]
+        elif t in MAYAK_MISHEARD and out and out[-1] == "радио":
+            out.append("маяк")
         elif isinstance(t, str) and t.startswith("радио") and len(t) >= 8 and not t[5:].startswith(RADIO_WHOLE):
             out += ["радио", t[5:]]
         else:

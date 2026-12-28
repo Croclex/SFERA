@@ -41,7 +41,7 @@ def command(first: str, again: str, now: datetime) -> Parsed | None:
     if t == "выключи радио":
         ok = radio.heard_recently()  # не играет — ослышка: на деле, скорее, «включи»
     elif m:
-        ok = not m[2] or (radio.match(f"радио {m[2]}") is not None and len(m[2].split()) <= 2)  # только станции из списка
+        ok = not m[2] or m[2] in rules.MAYAK_MISHEARD or (radio.match(f"радио {m[2]}") is not None and len(m[2].split()) <= 2)  # только станции из списка
     else:
         ok = t in ("нажми плей", "обнови прошивку")
     return rules.parse(again, now) if ok and alike(first, again) >= MIN_ALIKE else None

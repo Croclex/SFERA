@@ -244,3 +244,14 @@ def test_saved_url_used_when_fresh_is_dead(monkeypatch):
     monkeypatch.setattr(radio, "resolve", lambda s: "http://fresh/stream")
     monkeypatch.setattr(radio, "_open", lambda url: (_ for _ in ()).throw(OSError("404")) if "fresh" in url else url)
     assert radio.open_station({"id": "x", "url": "http://saved/stream"}) == ("http://saved/stream", "http://saved/stream")
+
+
+@pytest.mark.parametrize("text", ["Включи радиумоя.", "Включи радиумояк.", "Включи радио моя.", "Ключи радиумоя.", "Включи радиомаяк."])
+def test_mayak_misheard(text):
+    p = parse(text, datetime(2026, 12, 28, 18, 45))
+    assert p.intent == "radio_play" and radio.choose(p.intent, p.slots["query"], p.slots["text"])["name"] == "Маяк"
+
+
+def test_my_is_not_mayak():
+    p = parse("Включи моя радио", datetime(2026, 12, 28, 18, 45))
+    assert "маяк" not in p.slots["query"]
