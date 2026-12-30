@@ -69,7 +69,12 @@ def main() -> None:
                 if time.time() >= next_dump:
                     send(ser, "dbg off")  # выгрузка не должна перемешаться с печатью оценок
                     ser.reset_input_buffer()
-                    saved += dump(ser, out, args.as_label)
+                    try:
+                        saved += dump(ser, out, args.as_label)
+                    except TimeoutError as e:  # длинная сессия не должна кончаться из-за одного сбоя
+                        print(f"  выгрузка не удалась: {e}", flush=True)
+                    print(f"  {(time.time() - t0) / 60:5.1f} мин  сохранено клипов: {saved}", flush=True)
+                    send(ser, "collect on")  # плата могла перезагрузиться
                     send(ser, "dbg on")
                     ser.reset_input_buffer()
                     buf = b""
