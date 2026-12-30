@@ -29,5 +29,6 @@ int changeVolume(int steps);
 // «Нет связи с вай-фай» или «Сервер не отвечает» (первый раз — и что плата
 // умеет без него; brief — без этого). Возвращает длительность, мс
 uint32_t sayOffline(bool brief = false);
+uint32_t timerLeft();  // сказать, сколько осталось у таймера
 bool sayingOffline();  // эта фраза ещё звучит
 }  // namespace Commands

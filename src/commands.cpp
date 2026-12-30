@@ -196,7 +196,7 @@ static uint32_t cmdCancelTimer() {
   return Voice::say("no_timer");
 }
 
-static uint32_t cmdTimerLeft() {
+uint32_t Commands::timerLeft() {
   const int32_t left = Alarms::timerLeft();
   if (left < 0) return Voice::say("no_timer");
   if (const uint32_t ms = Voice::sayTimerLeft(left)) return ms;
@@ -205,6 +205,13 @@ static uint32_t cmdTimerLeft() {
   snprintf(json, sizeof(json), "{\"intent\":\"timer_left\",\"seconds\":%ld}", (long)left);
   if (Backend::intent(json)) return 0;
   return done();
+}
+
+// «Сколько осталось»: таймера нет, но есть напоминание или будильник — о них
+// скажет сервер
+static uint32_t cmdTimerLeft() {
+  if (Alarms::timerLeft() < 0 && Alarms::count() && Backend::intent(Alarms::leftJson("left").c_str())) return 0;
+  return Commands::timerLeft();
 }
 
 // ===========================================================================

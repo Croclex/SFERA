@@ -13,6 +13,8 @@ enum class Kind : uint8_t {
   Reply,   // только проиграть ответ (погода, список будильников, напоминание)
 };
 
+constexpr size_t MAX_BODY = 511;  // JSON в intent() и say(), байт
+
 struct Result {
   uint32_t gen;  // номер запроса: ответ на отменённый запрос не нужен
   Kind kind;

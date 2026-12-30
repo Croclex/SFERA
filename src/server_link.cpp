@@ -29,7 +29,7 @@ enum class Type : uint8_t { Listen, Text, Intent, Say, Health, EndDialog, Releas
 struct Request {
   Type type;
   uint32_t gen;
-  char body[512];
+  char body[Backend::MAX_BODY + 1];
 };
 
 constexpr size_t FRAME = AUDIO_SAMPLE_RATE / 50;  // 20 мс

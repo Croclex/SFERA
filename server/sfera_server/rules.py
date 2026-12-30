@@ -271,6 +271,10 @@ def parse(text: str, now: datetime, quotes: list = (), aside: bool = False) -> P
     if _has(toks, "отлож"):
         return Parsed("alarm_snooze")
 
+    left = _left(toks)
+    if left:
+        return left
+
     if _has(toks, "будильник", "разбуд"):
         if any(t in CANCEL for t in toks):
             return Parsed("alarm_cancel", _cancel_slots(toks))
@@ -495,6 +499,35 @@ def in_seconds(seconds: int, now: datetime) -> dict:
     t = now + timedelta(seconds=seconds)
     slots = {"hour": t.hour, "minute": t.minute, "day": "today" if t.date() == now.date() else "tomorrow"}
     return {**slots, "second": t.second} if t.second else slots
+
+
+_REMINDER_NOUN = ("напоминани", "напоминалк")
+_SET_STEMS = ("постав", "созда", "установ", "добав", "сдела", "запиш", "перенес", "измени")
+_LEFT_FILLER = set("сколько еще времени осталось остается там мне у меня скажи подскажи пожалуйста сейчас сфера а ну "
+                   "до конца по на таймера таймеру таймере таймер".split())
+
+
+def _left(toks: list) -> Parsed | None:
+    """«Сколько осталось?» → left (таймер, а нет его — напоминание или
+    будильник), «сколько до таймера» → timer_left, «сколько осталось до
+    напоминания», «когда следующее напоминание» → reminder_left, «какие у меня
+    напоминания» → reminder_list. Данные есть только у платы: она пришлёт их
+    в /v1/intent."""
+    strs = [str(t) for t in toks]
+    if any(t in CANCEL for t in strs) or _has(toks, *_SET_STEMS) or any(_is_int(t) for t in toks):
+        return None
+    if _has(toks, *_REMINDER_NOUN):
+        noun = next(i for i, t in enumerate(strs) if t.startswith(_REMINDER_NOUN))
+        if _has(toks, "осталось", "остается") or "до" in strs[:noun] or "когда" in strs[:noun]:
+            return Parsed("reminder_left")
+        if _has(toks, "какие", "какое", "список", "сколько", "есть", "перечисл", "покажи", "назови", "прочитай"):
+            return Parsed("reminder_list")
+        return None
+    if "сколько" not in strs or not ({"осталось", "остается"} & set(strs) or "таймера" in strs):
+        return None
+    if any(t not in _LEFT_FILLER for t in strs):
+        return None  # «сколько дней осталось до Нового года»
+    return Parsed("timer_left" if _has(toks, "таймер") else "left")
 
 
 def _timed(intent: str, toks: list, now: datetime) -> Parsed:

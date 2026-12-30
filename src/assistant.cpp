@@ -441,8 +441,10 @@ bool apply(const Backend::Result &r) {
                       : r.hasTime ? Alarms::removeAt(r.hour, r.minute, which) > 0
                                   : Alarms::removeNext(which);
     if (!done) {
-      // «Будильников нет»; своего фрагмента для напоминаний нет — сигнал ошибки
-      if (reminder) AudioOut::playError();
+      // «Будильников нет»; своего фрагмента для напоминаний нет — голосом сервера
+      if (reminder) {
+        if (!Backend::say(r.hasTime ? "На это время напоминаний нет." : "Напоминаний нет.")) AudioOut::playError();
+      }
       else Voice::say("no_alarm");
       return false;
     }
@@ -480,6 +482,19 @@ bool apply(const Backend::Result &r) {
     // Сервер не знает будильников платы: шлём список, ответ придёт отдельно
     Backend::intent(Alarms::listJson().c_str());
     return true;
+  }
+  // Так же: таймер и напоминания знает только плата
+  if (!strcmp(i, "left") || !strcmp(i, "reminder_left")) {
+    Backend::intent(Alarms::leftJson(i).c_str());
+    return true;
+  }
+  if (!strcmp(i, "reminder_list")) {
+    Backend::intent(Alarms::remindersJson().c_str());
+    return true;
+  }
+  if (!strcmp(i, "timer_left")) {
+    Commands::timerLeft();
+    return false;
   }
   if (!strcmp(i, "timer_set")) {
     if (r.seconds > 0) Alarms::startTimer(r.seconds);

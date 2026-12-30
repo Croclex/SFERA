@@ -17,6 +17,7 @@ _CANCEL = set("отмена отмени отменить не надо нужн
               "ну а все давай напоминание напоминать будильник таймер ставь".split())
 _CANCEL_KEYS = {"отмена", "отмени", "отменить", "нет", "не", "передумал", "передумала", "забудь"}
 _NOISE = set("да ага угу кхм хм эм ну э а и сейчас так".split())
+_MUMBLE = re.compile(r"[мэ]+|[хг]м+|мгм|а{2,}|у{2,}|э+м+")  # «Ммм», «Эээ»
 _NO_TEXT = set("просто так ни о чем неважно не важно без текста все равно напомни напомнить ничего".split())
 _ASKING = set("кто какой какая какое какие сколько почему зачем когда где куда откуда как чей".split())
 _TIME = (rules.HOUR_UNIT | rules.MIN_UNIT | rules.SEC_UNIT | rules.DAYPART | set(ORDINAL_GEN) |
@@ -127,7 +128,8 @@ def answer(pending: dict, text: str, now: datetime) -> Parsed | None:
         return _reminder({**slots, "text": "напоминание"}, now)
     if all(t in _CANCEL for t in toks) and any(t in _CANCEL_KEYS for t in toks):
         return Parsed("cancelled")
-    if all(t in _NOISE for t in toks):
+    toks = [t for t in toks if not (isinstance(t, str) and _MUMBLE.fullmatch(t))]
+    if all(t in _NOISE for t in toks):  # и «ммм»: спросить ещё раз
         return _again(pending)
     command = rules.parse(text, now)
     if ask == "text":

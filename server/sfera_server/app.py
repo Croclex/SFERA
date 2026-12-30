@@ -441,6 +441,16 @@ def intent(request: Request, body: dict = Body(...)):
         alarms = [{"hour": int(a["hour"]) % 24, "minute": int(a["minute"]) % 60, "day": a.get("day")}
                   for a in body.get("alarms") or [] if isinstance(a, dict) and "hour" in a and "minute" in a]
         return _respond(Parsed("alarm_list", {"alarms": alarms}), "", {}, *inline)
+    if name in ("left", "reminder_left"):
+        slots = {k: max(0, int(body[k])) for k in ("timer", "reminder", "alarm")
+                 if isinstance(body.get(k), (int, float)) and not isinstance(body.get(k), bool)}
+        return _respond(Parsed(name, {**slots, "text": str(body.get("text") or ""), "board": True}), "", {}, *inline)
+    if name == "reminder_list":
+        items = [{"hour": int(a["hour"]) % 24, "minute": int(a["minute"]) % 60, "day": a.get("day"),
+                  "text": str(a.get("text") or "")}
+                 for a in body.get("reminders") or [] if isinstance(a, dict) and "hour" in a and "minute" in a]
+        total = max(len(items), int(body.get("total") or 0))
+        return _respond(Parsed(name, {"items": items, "total": total}), "", {}, *inline)
     raise HTTPException(400, f"неизвестное намерение {name!r}")
 
 

@@ -143,14 +143,25 @@ void syncTimer() {
 
 // «Напоминаю: …». Длинный текст обрезан до 63 байт, возможно посреди буквы:
 // такую половинку сервер не примет
-void reminderText(const char *note, char *out, size_t size) {
-  snprintf(out, size, "Напоминаю: %s", note);
+void trimLetter(char *out) {
   size_t n = strlen(out), k = n;
   while (k && ((uint8_t)out[k - 1] & 0xC0) == 0x80) k--;  // хвост последней буквы
   if (!k) return;
   const uint8_t lead = out[k - 1];
   const size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
   if (n - (k - 1) < need) out[k - 1] = 0;
+}
+
+void reminderText(const char *note, char *out, size_t size) {
+  snprintf(out, size, "Напоминаю: %s", note);
+  trimLetter(out);
+}
+
+String noteText(const Alarm &a) {
+  char s[sizeof(a.note)];
+  strlcpy(s, a.note, sizeof(s));
+  trimLetter(s);
+  return s;
 }
 
 // Файл с голосом — по тексту: у одинаковых напоминаний он общий
@@ -416,6 +427,52 @@ String Alarms::listJson() {
     o["hour"] = t.tm_hour;
     o["minute"] = t.tm_min;
     o["day"] = dayOf(at);
+  }
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+String Alarms::leftJson(const char *intent) {
+  JsonDocument doc;
+  doc["intent"] = intent;
+  if (s_timerOn) doc["timer"] = max<int32_t>(0, timerLeft());
+  const time_t now = time(nullptr);
+  bool alarm = false, reminder = false;
+  for (size_t i = 0; i < s_count; i++) {  // по времени, от ближайшего
+    const Alarm &a = s_alarms[i];
+    bool &seen = a.note[0] ? reminder : alarm;
+    if (seen) continue;
+    seen = true;
+    doc[a.note[0] ? "reminder" : "alarm"] = (int32_t)max<int64_t>(0, a.at - now);
+    if (a.note[0]) doc["text"] = noteText(a);
+  }
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+String Alarms::remindersJson() {
+  JsonDocument doc;
+  doc["intent"] = "reminder_list";
+  int total = 0;
+  for (size_t i = 0; i < s_count; i++) total += s_alarms[i].note[0] != 0;
+  doc["total"] = total;
+  JsonArray arr = doc["reminders"].to<JsonArray>();
+  for (size_t i = 0; i < s_count; i++) {
+    if (!s_alarms[i].note[0]) continue;
+    tm t;
+    const time_t at = (time_t)s_alarms[i].at;
+    localtime_r(&at, &t);
+    JsonObject o = arr.add<JsonObject>();
+    o["hour"] = t.tm_hour;
+    o["minute"] = t.tm_min;
+    o["day"] = dayOf(at);
+    o["text"] = noteText(s_alarms[i]);
+    if (measureJson(doc) > Backend::MAX_BODY) {
+      arr.remove(arr.size() - 1);
+      break;
+    }
   }
   String out;
   serializeJson(doc, out);

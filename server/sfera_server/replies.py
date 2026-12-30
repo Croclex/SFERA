@@ -69,6 +69,43 @@ def timer_left_reply(seconds: int) -> str:
     return f"Таймер прозвенит через {duration_words(seconds)}."
 
 
+def _what(text: str) -> str:
+    return f": {text}" if text and text != "напоминание" else ""
+
+
+def left_reply(s: dict, only_reminder: bool = False) -> str:
+    """Сколько осталось, по данным платы: секунды до таймера, ближайшего
+    напоминания (text — его текст) и будильника; нет — ключа нет."""
+    def after(seconds: int) -> str:
+        if seconds >= 120:
+            seconds = (seconds + 30) // 60 * 60
+        return duration_words(max(1, seconds))
+
+    parts = []
+    if not only_reminder and "timer" in s:
+        parts.append(f"Таймер прозвенит через {after(s['timer'])}.")
+    if "reminder" in s:
+        parts.append(f"Напоминание через {after(s['reminder'])}{_what(s.get('text', ''))}.")
+    if only_reminder:
+        return parts[0] if parts else "Напоминаний нет."
+    if not parts and "alarm" in s:
+        parts.append(f"Будильник прозвенит через {after(s['alarm'])}.")
+    return " ".join(parts) or "Таймер не запущен, напоминаний тоже нет."
+
+
+def reminder_list_reply(items: list[dict], total: int) -> str:
+    """Напоминания платы, от ближайшего. В запрос помещаются не все: total —
+    сколько их всего."""
+    if not items:
+        return "Напоминаний нет."
+    said = [f"{DAY_WORDS.get(r.get('day'), '')} в {clock_words(r['hour'], r['minute'])}{_what(r.get('text', ''))}".strip()
+            for r in items]
+    if total <= 1:
+        return f"Одно напоминание, {said[0]}."
+    more = f" И ещё {words(total - len(items), 'n')}." if total > len(items) else ""
+    return f"Напоминания. {'. '.join(x[0].upper() + x[1:] for x in said)}.{more}"
+
+
 def weather_reply(city: str | None, when: str, default_city: str) -> str:
     place = weather.geocode(city or default_city)
     if place is None:
@@ -106,7 +143,11 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
         # его в /v1/intent, тогда слот alarms заполнен
         return alarm_list_reply(s["alarms"]) if "alarms" in s else None
     if i == "timer_left":
-        return timer_left_reply(s.get("seconds", 0))
+        return timer_left_reply(s["seconds"]) if "seconds" in s else None
+    if i in ("left", "reminder_left"):  # из фразы — None: данные пришлёт плата
+        return left_reply(s, i == "reminder_left") if s.get("board") else None
+    if i == "reminder_list":
+        return reminder_list_reply(s["items"], s["total"]) if "items" in s else None
     if i == "timer_set":
         return f"Таймер на {duration_words(s['seconds'])}."
     if i == "timer_cancel":

@@ -24,6 +24,12 @@ int clear(Which which = Which::Any);                           // сколько
 size_t count();
 // {"intent":"alarm_list","alarms":[{"hour":7,"minute":30,"day":"tomorrow"}, …]}
 String listJson();
+// «Сколько осталось»: {"intent":intent,"timer":65,"reminder":70,"text":"…","alarm":3600} —
+// секунды до таймера, ближайшего напоминания и будильника; чего нет — без ключа
+String leftJson(const char *intent);
+// {"intent":"reminder_list","total":7,"reminders":[{"hour":…,"minute":…,"day":…,"text":"…"}, …]} —
+// ближайшие, сколько помещается в запрос
+String remindersJson();
 void print();
 
 // Ответ сервера на просьбу озвучить напоминание (gen — номер запроса): не
