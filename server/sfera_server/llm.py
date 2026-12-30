@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from . import crypto, dates, rates
+from . import crypto, dates, plugins, rates
 from .config import CONFIG
 from .rules import Parsed, day_for
 
@@ -35,7 +35,8 @@ currency — в какую валюту, если названа, иначе nul
 - answer: любой другой вопрос или просьба, в том числе о криптовалютах: прогноз, \
 стоит ли покупать, кто придумал. answer — короткий ответ по-русски, одно-два предложения, \
 без цифр (числа словами), без латиницы, без списков и разметки. Цены и курсы, их изменения и \
-сегодняшние новости по памяти не называй: честно скажи, что не знаешь.
+сегодняшние новости по памяти не называй: честно скажи, что не знаешь. Показаний датчиков, заряда и состояния \
+устройств в доме ты не видишь: не придумывай их и не говори, что о них уже шла речь, а честно скажи, что не знаешь.
 - none: фраза бессмысленна или обрывается.
 
 Поле day: today, tomorrow или after_tomorrow, только если день назван явно, иначе null.
@@ -43,10 +44,18 @@ currency — в какую валюту, если названа, иначе nul
 Если перед фразой есть прошлые реплики разговора, учитывай их: «ему», «там», «а завтра?», «а сколько ему было лет» относятся к тому, о чём говорили раньше."""
 
 
+_OWN = """Ещё одно намерение:
+- own: вопрос об устройствах, описанных ниже, в том числе расслышанный с ошибками. query — этот же вопрос целиком, \
+исправленный и понятный без прошлых реплик, по возможности словами из примеров. Сама на такие вопросы не отвечай. \
+Общие вопросы, не об этих устройствах, — answer."""
+
+
 def system(now: datetime | None = None) -> str:
     """Промпт с сегодняшней датой: без неё «в прошлую пятницу» не посчитать.
     Дата в конце — начало промпта остаётся в кэше локальной модели."""
-    return f"{SYSTEM}\n\nСегодня {(now or CONFIG.now()):%Y-%m-%d}."
+    about = plugins.about()
+    own = f"\n\n{_OWN}\n\n{about}" if about else ""
+    return f"{SYSTEM}{own}\n\nСегодня {(now or CONFIG.now()):%Y-%m-%d}."
 
 
 SCHEMA = {
@@ -54,7 +63,7 @@ SCHEMA = {
     "properties": {
         "intent": {"type": "string",
                    "enum": ["alarm_set", "timer_set", "reminder_set", "weather", "crypto", "fiat", "music_play",
-                            "answer", "none"]},
+                            "own", "answer", "none"]},
         "hour": {"type": ["integer", "null"]},
         "minute": {"type": ["integer", "null"]},
         "delay_seconds": {"type": ["integer", "null"]},
@@ -224,6 +233,8 @@ def to_parsed(j: dict, now: datetime) -> Parsed:
                                "amount": round(amount, 1) or None if ok else None, **past})
     if intent == "music_play":
         return Parsed("music_play", {"query": j.get("query") or ""})
+    if intent == "own" and (j.get("query") or "").strip():
+        return Parsed("own", {"query": j["query"].strip()})  # ответит дополнение: app.understand
     if intent == "answer" and (j.get("answer") or "").strip():
         return Parsed("answer", {"answer": j["answer"].strip()})
     return Parsed("none")

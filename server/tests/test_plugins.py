@@ -51,3 +51,19 @@ def test_before_rules(folder, monkeypatch):
     parsed, _ = server.understand("какая температура дома")
     assert (parsed.intent, parsed.slots) == ("answer", {"answer": "Дома тепло."})
     assert server.understand("который час")[0].intent == "time"
+
+
+def test_llm_fixes_misheard(folder, monkeypatch):
+    from sfera_server import llm
+    (folder / "cat.py").write_text(
+        "ABOUT = 'Кот Барсик. Вопросы: «Где кот?».'\ndef answer(text, now):\n    return 'Кот спит.' if 'кот' in text.split() else None\n")
+    monkeypatch.setattr(server, "DIALOG", Dialog(300, 6))
+    assert "own:" not in llm.system(NOW)
+    plugins.load(str(folder))
+    assert "Кот Барсик" in llm.system(NOW) and "own:" in llm.system(NOW)
+    query = {"q": "где кот"}
+    monkeypatch.setattr(server, "ask_llm", lambda text, timing: llm.to_parsed({"intent": "own", "query": query["q"]}, NOW))
+    parsed, _ = server.understand("где код")
+    assert (parsed.intent, parsed.slots) == ("answer", {"answer": "Кот спит."})
+    query["q"] = "где собака"  # дополнение не узнало и исправленную
+    assert server.understand("где код")[0].intent == "none"

@@ -6,7 +6,9 @@ SFERA_PLUGINS (server/plugins). В нём функция
     def answer(text: str, now: datetime) -> str | None
 
 Её спрашивают раньше обычных правил: строка — готовый ответ колонки, None —
-фраза не для дополнения. Ошибка в дополнении пишется в лог, а фраза
+фраза не для дополнения. Необязательная строка ABOUT — что это за устройства и
+примеры вопросов: по ней нейросеть узнаёт вопрос, расслышанный с ошибками,
+исправляет его, и answer спрашивают ещё раз. Ошибка в дополнении пишется в лог, а фраза
 разбирается как обычно.
 """
 
@@ -49,6 +51,11 @@ def load(folder: str) -> list[str]:
     if _loaded:
         print(f"[SFERA] дополнения: {', '.join(n for n, _ in _loaded)}", flush=True)
     return [n for n, _ in _loaded]
+
+
+def about() -> str:
+    """Описания дополнений для нейросети."""
+    return "\n\n".join(str(m.ABOUT).strip() for _, m in _loaded if getattr(m, "ABOUT", None))
 
 
 def answer(text: str, now: datetime) -> str | None:

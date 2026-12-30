@@ -316,6 +316,10 @@ def understand(text: str, pcm: bytes | None = None) -> tuple[Parsed, dict]:
     if (parsed is None or parsed.intent == "none") and not short and not ack:
         # Ждём ответ на свой вопрос — команду вместо него не ищем
         from_llm = ask_or_listen(text, None if pending else pcm, timing)
+        if from_llm and from_llm.intent == "own":  # вопрос дополнению, исправленный от ослышек
+            own = plugins.answer(from_llm.slots["query"], CONFIG.now())
+            print(f"[SFERA] нейросеть: это «{from_llm.slots['query']}»", flush=True)
+            from_llm = Parsed("answer", {"answer": own}) if own else Parsed("none")
         # переспрос правил («на какое время?») точнее, чем «не поняла» от LLM
         if from_llm and (from_llm.intent != "none" or parsed is None):
             parsed = from_llm
