@@ -22,3 +22,7 @@ include/version.h
 #
 Image.png
 Image2.jpeg
+
+# Свои дополнения к серверу
+server/plugins/*
+!server/plugins/README.md

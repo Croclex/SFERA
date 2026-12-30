@@ -33,6 +33,7 @@ services:
       SFERA_TG_ADMIN: ${SFERA_TG_ADMIN:-}
     volumes:
       - models:/models  # Whisper и Silero скачиваются один раз
+      - ./plugins:/app/plugins:ro  # свои дополнения (plugins/README.md)
 
   # --- Ollama в Docker (только с --profile ollama) ---------------------------
   ollama:

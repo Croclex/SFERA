@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import __version__, clarify, mulaw, noise, radio, replies, rules, runtime, second, telegram, weather
+from . import __version__, clarify, mulaw, noise, plugins, radio, replies, rules, runtime, second, telegram, weather
 from .config import CONFIG
 from .dialog import Dialog
 from .rules import Parsed
@@ -82,6 +82,7 @@ def _load() -> None:
           f"{CONFIG.tts_speaker}, LLM {CONFIG.llm_model if llm else 'выключена'}"
           f"{'' if not llm or llm.available() else ' (недоступна: ' + CONFIG.llm_url + ')'}"
           f"{', облако ' + CONFIG.cloud_model if _cloud_llm() else ''}", flush=True)
+    plugins.load(CONFIG.plugins_dir)
     BOT.configure(CONFIG.tg_token, CONFIG.tg_admin)
     if llm:
         # Модель — в память сразу, в фоне: сервер отвечает на команды по
@@ -299,6 +300,10 @@ def understand(text: str, pcm: bytes | None = None) -> tuple[Parsed, dict]:
     if parsed:
         timing["rules"] = int((time.time() - t0) * 1000)
         return parsed, timing
+    own = plugins.answer(text, CONFIG.now())
+    if own:
+        timing["plugin"] = int((time.time() - t0) * 1000)
+        return Parsed("answer", {"answer": own}), timing
     parsed = rules.parse(text, CONFIG.now(), DIALOG.quotes(), DIALOG.aside)
     ack = parsed is not None and parsed.slots.get("reason") == "ack"
     if ack and not pending and DIALOG.last_reply().rstrip().endswith("?"):

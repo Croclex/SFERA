@@ -24,6 +24,7 @@ class Config:
     dialog_ttl: int = int(_env("SFERA_DIALOG_TTL", "300"))
     dialog_turns: int = int(_env("SFERA_DIALOG_TURNS", "6"))
     models_dir: str = _env("SFERA_MODELS_DIR", os.path.join(os.path.dirname(__file__), "..", "models"))
+    plugins_dir: str = _env("SFERA_PLUGINS", os.path.join(os.path.dirname(__file__), "..", "plugins"))
     # Распознавание речи (faster-whisper): tiny, base, small, medium, large-v3-turbo
     stt_model: str = _env("SFERA_STT_MODEL", "small")
     stt_compute: str = _env("SFERA_STT_COMPUTE", "int8")
