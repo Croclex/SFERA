@@ -37,9 +37,10 @@ bool s_hasCandidate = false;
 // так бывает на вопросах («Сколько будет девять на девять»), а у настоящей
 // команды метка одна — такую фразу решает сервер
 bool s_mixedCandidates = false;
-// Фраза, в которой модель неуверенно узнала «Стоп», — на проверке у сервера
-uint32_t s_unsureStopGen = 0;
-DetectionEvent s_unsureStop{};
+// Фраза, в которой модель узнала команду, а решает сервер: неуверенное «Стоп»
+// или «Отмени будильник», когда есть напоминания. Не ответит — выполнит плата
+uint32_t s_checkGen = 0;
+DetectionEvent s_check{};
 // Фраза, по которой решение уже принято: поздние события из той же речи
 // (модель узнаёт команду ~через 1 с после её конца) не нужны
 uint32_t s_decidedGen = 0;
@@ -155,7 +156,8 @@ bool localAllowed(const char *label) { return !s_answering || !strcmp(label, "st
 //   модель не узнала команду и слышит фон  → никуда
 //   длиннее команды                        → сервер
 //   модель узнала команду                  → плата (погода — сервер: поймёт город;
-//                                            неуверенное «Стоп» — тоже сервер)
+//                                            неуверенное «Стоп» и «Отмени будильник»
+//                                            при напоминаниях — тоже сервер)
 //   не узнана, но речь                     → сервер
 void decidePhrase() {
   if (!s_phraseGen || s_decidedGen == s_phraseGen) return;
@@ -219,8 +221,16 @@ void decidePhrase() {
   // Во время звонка не ждём: «Стоп» выключает его сразу
   if (cmd && !strcmp(cand.label, "stop") && cand.confidence < STOP_LOCAL_CONF && !Alarms::ringing()) {
     Console::printf("[ASR] фраза %.1f с — неуверенное «Стоп» %.2f → сервер\n", sec, cand.confidence);
-    s_unsureStopGen = p.gen;
-    s_unsureStop = cand;
+    s_checkGen = p.gen;
+    s_check = cand;
+    Backend::decide(p.gen, true);
+    return;
+  }
+  // «Отмени напоминание» модель принимает за «Отмени будильник» (0,88 и 0,97)
+  if (cmd && !strcmp(cand.label, "cancel_alarm") && Alarms::reminders() && !Alarms::ringing()) {
+    Console::printf("[ASR] фраза %.1f с — «%s» %.2f, но есть напоминания → сервер\n", sec, cmd->phrase, cand.confidence);
+    s_checkGen = p.gen;
+    s_check = cand;
     Backend::decide(p.gen, true);
     return;
   }
@@ -437,13 +447,24 @@ bool apply(const Backend::Result &r) {
       Alarms::stopRinging();
       return true;
     }
+    // Одно, без времени: назвать, какое отменено
+    if (reminder && !r.all && !r.hasTime) {
+      String note;
+      if (Alarms::removeReminder(note)) {
+        const String say = note == "напоминание" ? String("Отменила напоминание.") : "Отменила напоминание: " + note + ".";
+        if (!Backend::say(say.c_str())) AudioOut::playOk();
+      } else if (!Backend::say("Напоминаний нет.")) {
+        AudioOut::playError();
+      }
+      return false;
+    }
     const bool done = r.all       ? Alarms::clear(which) > 0
                       : r.hasTime ? Alarms::removeAt(r.hour, r.minute, which) > 0
                                   : Alarms::removeNext(which);
     if (!done) {
       // «Будильников нет»; своего фрагмента для напоминаний нет — голосом сервера
       if (reminder) {
-        if (!Backend::say(r.hasTime ? "На это время напоминаний нет." : "Напоминаний нет.")) AudioOut::playError();
+        if (!Backend::say(r.all ? "Напоминаний нет." : "На это время напоминаний нет.")) AudioOut::playError();
       }
       else Voice::say("no_alarm");
       return false;
@@ -578,10 +599,11 @@ void handleResult(Backend::Result &r, uint32_t now) {
       return;
     }
     // Проверить «Стоп» не у кого — верим модели
-    if (mine && s_unsureStopGen && s_unsureStopGen == r.gen) {
-      s_unsureStopGen = 0;
-      Console::printf("[ASR] сервер не ответил → «Стоп» выполняет плата\n");
-      runCommand(Commands::find(s_unsureStop.label), s_unsureStop);
+    if (mine && s_checkGen && s_checkGen == r.gen) {
+      s_checkGen = 0;
+      const Command *cmd = Commands::find(s_check.label);
+      Console::printf("[ASR] сервер не ответил → «%s» выполняет плата\n", cmd->phrase);
+      runCommand(cmd, s_check);
       return;
     }
     // Дальше не слушаем: под телевизор колонка повторяла бы это без конца.

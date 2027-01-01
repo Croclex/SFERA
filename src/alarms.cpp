@@ -31,6 +31,11 @@ uint32_t s_ringStart = 0;
 uint32_t s_nextPattern = 0;
 char s_ringNote[64] = "";
 
+// Последнее поставленное напоминание — для removeReminder
+int64_t s_lastAt = 0;
+char s_lastNote[64] = "";
+uint32_t s_lastSetMs = 0;
+
 bool s_timerOn = false;
 uint32_t s_timerEnd = 0;  // millis()
 int64_t s_timerAt = 0;    // то же в секундах Unix, как в NVS; 0 — ещё не сохранён
@@ -361,6 +366,11 @@ bool Alarms::add(int hour, int minute, const char *day, const char *note, int se
   Alarm &a = s_alarms[s_count++];
   a.at = at;
   strlcpy(a.note, note ? note : "", sizeof(a.note));
+  if (a.note[0]) {
+    s_lastAt = a.at;
+    strlcpy(s_lastNote, a.note, sizeof(s_lastNote));
+    s_lastSetMs = millis();
+  }
   sortAlarms();
   save();
   localtime_r(&at, &t);
@@ -396,6 +406,32 @@ bool Alarms::removeNext(Which which) {
     }
   }
   return false;
+}
+
+bool Alarms::removeReminder(String &note) {
+  const bool undo = s_lastNote[0] && millis() - s_lastSetMs < REMINDER_UNDO_MS;
+  int found = -1;
+  for (size_t i = 0; i < s_count; i++) {  // по времени, от ближайшего
+    const Alarm &a = s_alarms[i];
+    if (!a.note[0]) continue;
+    if (found < 0) found = i;
+    if (undo && a.at == s_lastAt && !strcmp(a.note, s_lastNote)) {
+      found = i;
+      break;
+    }
+  }
+  s_lastNote[0] = 0;  // повторное «Отмени напоминание» — уже ближайшее
+  if (found < 0) return false;
+  note = noteText(s_alarms[found]);
+  removeIndex(found);
+  save();
+  return true;
+}
+
+size_t Alarms::reminders() {
+  size_t n = 0;
+  for (size_t i = 0; i < s_count; i++) n += s_alarms[i].note[0] != 0;
+  return n;
 }
 
 int Alarms::clear(Which which) {

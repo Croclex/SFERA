@@ -20,6 +20,10 @@ void update(uint32_t nowMs);  // проверка срабатываний и з
 bool add(int hour, int minute, const char *day, const char *note = nullptr, int second = 0);
 int removeAt(int hour, int minute, Which which = Which::Any);  // сколько удалено
 bool removeNext(Which which = Which::Any);                     // ближайший
+// «Отмени напоминание»: только что поставленное (REMINDER_UNDO_MS), иначе
+// ближайшее. note — о чём оно было
+bool removeReminder(String &note);
+size_t reminders();
 int clear(Which which = Which::Any);                           // сколько удалено
 size_t count();
 // {"intent":"alarm_list","alarms":[{"hour":7,"minute":30,"day":"tomorrow"}, …]}

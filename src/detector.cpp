@@ -2,9 +2,11 @@
 
 #include <atomic>
 
+#include "alarms.h"
 #include "audio_in.h"
 #include "config.h"
 #include "log.h"
+#include "quiet_window.h"
 #include "ring_speech.h"
 
 // Нужно задать до подключения библиотеки Edge Impulse
@@ -87,15 +89,28 @@ void captureWindow(uint32_t cursor, const char *label, float conf) {
   xSemaphoreGive(s_captureMutex);
 }
 
-// В окне писк звонка до позиции ringEnd. Сказали ли что-нибудь после него
-bool spokeAfterRing(uint32_t cursor, uint32_t ringEnd) {
+// Звук окна модели, которое кончается на cursor; nullptr — его уже нет.
+// Только для задачи детектора: буфер один
+const int16_t *windowAudio(uint32_t cursor) {
   static int16_t *window = nullptr;
   if (!window) window = static_cast<int16_t *>(ps_malloc(EI_CLASSIFIER_RAW_SAMPLE_COUNT * sizeof(int16_t)));
-  if (!window || (int32_t)(cursor - ringEnd) <= 0) return false;  // писк ещё звучит
-  const uint32_t start = cursor - EI_CLASSIFIER_RAW_SAMPLE_COUNT;
-  uint32_t from = start;
-  if (!AudioIn::read(from, window, EI_CLASSIFIER_RAW_SAMPLE_COUNT, 0)) return false;
-  return speechAfterRing(window, EI_CLASSIFIER_RAW_SAMPLE_COUNT, ringEnd - start);
+  uint32_t from = cursor - EI_CLASSIFIER_RAW_SAMPLE_COUNT;
+  if (!window || !AudioIn::read(from, window, EI_CLASSIFIER_RAW_SAMPLE_COUNT, 0)) return nullptr;
+  return window;
+}
+
+// В окне писк звонка до позиции ringEnd. Сказали ли что-нибудь после него
+bool spokeAfterRing(uint32_t cursor, uint32_t ringEnd) {
+  if ((int32_t)(cursor - ringEnd) <= 0) return false;  // писк ещё звучит
+  const int16_t *window = windowAudio(cursor);
+  return window && speechAfterRing(window, EI_CLASSIFIER_RAW_SAMPLE_COUNT,
+                                   ringEnd - (cursor - EI_CLASSIFIER_RAW_SAMPLE_COUNT));
+}
+
+// Громкость окна; не прочиталось — считаем громким, чтобы не потерять команду
+float loudness(uint32_t cursor) {
+  const int16_t *window = windowAudio(cursor);
+  return window ? windowLoudness(window, EI_CLASSIFIER_RAW_SAMPLE_COUNT) : QUIET_WINDOW_RMS;
 }
 
 void detectorTask(void *) {
@@ -206,6 +221,17 @@ void detectorTask(void *) {
       Console::printf("[EI] '%s' %.2f пропущено: в окне писк звонка\n", label, conf);
       s_processedPos = cursor;
       continue;
+    }
+
+    // Команда в тишине — выдумка модели. Паузу после неё тоже не начинаем.
+    // Звонок не трогаем: пусть лучше замолчит зря, чем не услышит «Стоп»
+    if (!isWake && conf >= threshold && !isIgnored(label) && !Alarms::ringing()) {
+      const float level = loudness(cursor);
+      if (level < QUIET_WINDOW_RMS) {
+        Console::printf("[EI] '%s' %.2f пропущено: слишком тихо (%.0f)\n", label, conf, level);
+        s_processedPos = cursor;
+        continue;
+      }
     }
 
     if (conf >= threshold && !isIgnored(label) && streak[best] >= need) {
