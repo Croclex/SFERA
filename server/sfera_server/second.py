@@ -20,6 +20,9 @@ MIN_ALIKE = 0.45  # похожесть букв двух ответов: «На�
 
 _PLAY = re.compile(r"(включи|поставь) радио(?: ?(.+))?")  # и слитно: «радиомаяк»
 
+# «Какие установлены будильники?», «Какие у меня будильники?», «Какой будильник стоит?»
+_ALARMS = re.compile(r"как(?:ие|ой)(?: у меня)?(?: установлены?| стоят| стоит| есть)? будильники?(?: у меня)?(?: установлены?| стоят| стоит| есть)?")
+
 
 def _norm(text: str) -> str:
     return re.sub(r"[^а-яa-z0-9 ]+", "", re.sub(r"[\s-]+", " ", text.lower().replace("ё", "е"))).strip()
@@ -39,9 +42,11 @@ def command(first: str, again: str, now: datetime) -> Parsed | None:
     t = _norm(again)
     m = _PLAY.fullmatch(t)
     if t == "выключи радио":
-        ok = radio.heard_recently()  # не играет — ослышка: на деле, скорее, «включи»
+        # не играет — ослышка: на деле, скорее, «включи». Но если «выключи»
+        # слышно оба раза («Выключи район»), верим и когда радио уже молчит
+        ok = radio.heard_recently() or _norm(first).startswith("выключ")
     elif m:
         ok = not m[2] or m[2] in rules.MAYAK_MISHEARD or (radio.match(f"радио {m[2]}") is not None and len(m[2].split()) <= 2)  # только станции из списка
     else:
-        ok = t in ("нажми плей", "обнови прошивку", "сколько времени", "который час")
+        ok = t in ("нажми плей", "обнови прошивку", "сколько времени", "который час") or bool(_ALARMS.fullmatch(t))
     return rules.parse(again, now) if ok and alike(first, again) >= MIN_ALIKE else None
