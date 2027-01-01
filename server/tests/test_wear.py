@@ -1,11 +1,12 @@
 """«Что надеть?» и «Нужен зонт?»: какие фразы узнаются и что советует колонка."""
 
+import json
 from datetime import datetime
 
 import pytest
 from test_weather import fc
 
-from sfera_server import llm, rules, wear
+from sfera_server import dialog, llm, rules, wear
 
 NOW = datetime(2027, 1, 2, 9, 0)
 
@@ -20,6 +21,11 @@ NOW = datetime(2027, 1, 2, 9, 0)
     ("Что надеть в Тбилиси завтра?", {"when": "tomorrow", "city": "тбилиси", "wear": "clothes"}),
     ("Что надеть в школу?", {"when": "today", "city": None, "wear": "clothes"}),
     ("Нужен ли зонт?", {"when": "today", "city": None, "wear": "umbrella"}),
+    ("Зон, нужен?", {"when": "today", "city": None, "wear": "umbrella"}),
+    ("Так нужен зон.", {"when": "today", "city": None, "wear": "umbrella"}),
+    ("Так, нет. Я хочу, чтобы ты мне все-таки ответила, нужен зонт или нет.",
+     {"when": "today", "city": None, "wear": "umbrella"}),
+    ("Завтра в Тбилиси понадобится зонт?", {"when": "tomorrow", "city": "тбилиси", "wear": "umbrella"}),
     ("Брать завтра зонт?", {"when": "tomorrow", "city": None, "wear": "umbrella"}),
 ])
 def test_questions(text, slots):
@@ -27,7 +33,7 @@ def test_questions(text, slots):
     assert (p.intent, p.slots) == ("weather", slots)
 
 
-@pytest.mark.parametrize("text", ["Что надеть на свадьбу?", "Что надеть в театр?", "Кто придумал зонт?",
+@pytest.mark.parametrize("text", ["Что надеть на свадьбу?", "Что надеть в театр?", "Кто придумал зонт?", "Какой зонт нужен для пляжа?", "Сколько зон нужно взять?",
                                   "Как надеть пододеяльник?", "Сколько стоит куртка?"])
 def test_not_about_weather(text):
     p = rules.parse(text, NOW)
@@ -42,9 +48,17 @@ def test_usual_weather_has_no_advice():
     assert rules.parse("Какая завтра погода?", NOW).slots == {"when": "tomorrow", "city": None}
 
 
+def test_history_shows_what_was_asked():
+    d = dialog.Dialog()
+    d.add("Какая погода?", "weather", "Ясно.", slots={"when": "today"})
+    d.add("Нужен зонт?", "weather", "Не нужен.", slots={"wear": "umbrella"})
+    assert [json.loads(m["content"])["intent"] for m in d.history() if m["role"] == "assistant"] == ["weather", "umbrella"]
+
+
 def test_llm():
-    assert llm.to_parsed({"intent": "weather", "wear": "clothes"}, NOW).slots["wear"] == "clothes"
-    assert "wear" not in llm.to_parsed({"intent": "weather", "wear": "coat"}, NOW).slots
+    p = llm.to_parsed({"intent": "umbrella", "when": "tomorrow"}, NOW)
+    assert (p.intent, p.slots) == ("weather", {"when": "tomorrow", "city": None, "wear": "umbrella"})
+    assert "wear" not in llm.to_parsed({"intent": "weather"}, NOW).slots
 
 
 @pytest.mark.parametrize("feels, what", [(30, "самое лёгкое"), (23, "футболку."), (18, "лёгкую кофту"), (13, "лёгкую куртку"),

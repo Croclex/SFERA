@@ -30,8 +30,10 @@ FILLER = {"что", "чего", "че", "как", "какую", "какая", "�
           "послезавтра", "сейчас", "утром", "днем", "вечером", "на", "улицу", "улице", "прогулку", "работу", "школу",
           "садик", "в", "во", "ну", "а", "и", "ли", "с", "собой", "сфера", "скажи", "подскажи", "посоветуй", "пожалуйста",
           "по", "погоде", "погода", "такую", "тогда", "из", "одежды", "потеплее", "тепло", "выйти", "идти", "пойти", "гулять",
-          "выходить", "чтобы", "не", "замерзнуть", "будет", "там"}
-NOT_CITY = {"школу", "садик"}
+          "выходить", "чтобы", "не", "замерзнуть", "будет", "там", "так", "да", "нет", "или", "все", "таки", "же"}
+UMBRELLA_HEARD = {"зон", "зонд"}  # «Зон нужен?» — так Whisper слышит «зонт»
+# Вопрос о зонте узнаётся и в длинной фразе («я хочу знать, нужен зонт или нет»), если в ней нет таких слов
+NOT_WEATHER = ("как", "почему", "зачем", "где", "куда", "сколько", "кто", "куп", "подар", "нов", "сто", "цвет", "пляж")
 
 
 def question(toks: list, is_place) -> tuple[str, str | None] | None:
@@ -41,7 +43,9 @@ def question(toks: list, is_place) -> tuple[str, str | None] | None:
         return None
     dress = any(t in DRESS for t in toks)
     take = any(t in TAKE for t in toks)
-    umbrella = any(t.startswith("зонт") for t in toks)
+    named = any(t.startswith("зонт") for t in toks)
+    umbrella = named or bool(UMBRELLA_HEARD & set(toks))
+    loose = named and take and not any(t.startswith(NOT_WEATHER) for t in toks)
     item = any(t.startswith(ITEMS) for t in toks)
     if umbrella and take:
         kind = "umbrella"
@@ -51,12 +55,14 @@ def question(toks: list, is_place) -> tuple[str, str | None] | None:
         return None
     city: list[str] = []
     for i, t in enumerate(toks):
-        if t in FILLER or t in DRESS or t in TAKE or t.startswith(("зонт", *ITEMS)):
+        if t in FILLER or t in DRESS or t in TAKE or t in UMBRELLA_HEARD or \
+                t.startswith(("зонт", *ITEMS)):
             continue
         after = i > 0 and (toks[i - 1] in ("в", "во") or city and toks[i - 1] == city[-1])
-        if not after or not is_place(t):
+        if after and is_place(t):
+            city.append(t)
+        elif not loose:
             return None
-        city.append(t)
     return kind, " ".join(city) or None
 
 

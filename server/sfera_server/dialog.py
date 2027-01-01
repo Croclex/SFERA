@@ -87,9 +87,10 @@ class Dialog:
             if self.turns and now - self.last > self.ttl_s:
                 self.turns.clear()
                 self._quotes.clear()
+            # «Нужен зонт?» для LLM — отдельное намерение, а не weather (llm.py)
+            said = {"intent": (slots or {}).get("wear") or intent, "answer": reply or ""}
             self.turns.append({"role": "user", "content": user})
-            self.turns.append({"role": "assistant",
-                               "content": json.dumps({"intent": intent, "answer": reply or ""}, ensure_ascii=False)})
+            self.turns.append({"role": "assistant", "content": json.dumps(said, ensure_ascii=False)})
             if intent in INTENTS:
                 self._quotes.append((intent, dict(slots or {})))
                 self._aside = False
