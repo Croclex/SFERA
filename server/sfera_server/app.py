@@ -84,6 +84,7 @@ def _load() -> None:
           f"{', облако ' + CONFIG.cloud_model if _cloud_llm() else ''}", flush=True)
     plugins.load(CONFIG.plugins_dir)
     BOT.configure(CONFIG.tg_token, CONFIG.tg_admin)
+    plugins.start(BOT.send)
     if llm:
         # Модель — в память сразу, в фоне: сервер отвечает на команды по
         # правилам, не дожидаясь её загрузки

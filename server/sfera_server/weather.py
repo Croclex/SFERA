@@ -68,6 +68,11 @@ def prepositional(city: str) -> str:
     return " ".join(_titled(_inflect_word(w, "loct")) for w in city.lower().split())
 
 
+def is_place(word: str) -> bool:
+    """Географическое название: «тбилиси», «нью-йорке»."""
+    return any("Geox" in p.tag for p in _morph.parse(word))
+
+
 def geocode(city: str) -> Place | None:
     key = city.lower().strip()
     with _lock:

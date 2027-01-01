@@ -23,7 +23,8 @@ SYSTEM = """Ты — голосовой ассистент умной колон
 delay_seconds вместо hour/minute. «утра/дня/вечера/ночи» переведи в 24 часа; без них час понимай буквально.
 - timer_set: таймер. seconds — длительность.
 - reminder_set: напоминание. text — о чём напомнить, hour/minute или delay_seconds.
-- weather: погода. city — город в именительном падеже или null; when: now, today, tomorrow, after_tomorrow.
+- weather: погода. city — город в именительном падеже или null; when: now, today, tomorrow, after_tomorrow. \
+wear: clothes, если спрашивают, что надеть или как одеться по погоде; umbrella, если нужен ли зонт; иначе null.
 - crypto: только вопрос, сколько криптовалюта стоит сейчас или стоила в прошлом. coin — тикер латиницей (BTC, ETH, PEPE), \
 coin_name — название по-русски в именительном падеже, currency — usd, eur, rub, gel, uah или try, по умолчанию usd.
 - fiat: курс обычной валюты сейчас или в прошлом, перевод суммы (сам курс не называй). currency_from — код ISO (USD, RUB), \
@@ -71,6 +72,7 @@ SCHEMA = {
         "seconds": {"type": ["integer", "null"]},
         "city": {"type": ["string", "null"]},
         "when": {"type": ["string", "null"]},
+        "wear": {"type": ["string", "null"]},
         "coin": {"type": ["string", "null"]},
         "coin_name": {"type": ["string", "null"]},
         "currency": {"type": ["string", "null"]},
@@ -213,7 +215,10 @@ def to_parsed(j: dict, now: datetime) -> Parsed:
         return Parsed("timer_set", {"seconds": s}) if s else Parsed("none", {"reason": "timer_no_duration"})
     if intent == "weather":
         when = j.get("when") if j.get("when") in ("now", "today", "tomorrow", "after_tomorrow") else "today"
-        return Parsed("weather", {"when": when, "city": (j.get("city") or None)})
+        slots = {"when": when, "city": (j.get("city") or None)}
+        if j.get("wear") in ("clothes", "umbrella"):
+            slots["wear"] = j["wear"]
+        return Parsed("weather", slots)
     when = dates.valid(j.get("date"))
     to = dates.valid(j.get("date_to"))
     past = {"date": when} if when else {}

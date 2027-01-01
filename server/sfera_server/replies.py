@@ -4,7 +4,7 @@
 
 from datetime import datetime, timedelta
 
-from . import crypto, fiat, weather, weather_text
+from . import crypto, fiat, wear, weather, weather_text
 from .numbers import with_unit, words
 from .rules import Parsed
 
@@ -106,7 +106,8 @@ def reminder_list_reply(items: list[dict], total: int) -> str:
     return f"Напоминания. {'. '.join(x[0].upper() + x[1:] for x in said)}.{more}"
 
 
-def weather_reply(city: str | None, when: str, default_city: str) -> str:
+def weather_reply(city: str | None, when: str, default_city: str, advice: str | None = None) -> str:
+    """advice — не погода, а совет по ней: «clothes» или «umbrella» (wear.py)."""
     place = weather.geocode(city or default_city)
     if place is None:
         return f"Не нашла город {city}." if city else "Не получилось узнать погоду."
@@ -115,6 +116,8 @@ def weather_reply(city: str | None, when: str, default_city: str) -> str:
     where = ""
     if city and place != weather.geocode(default_city):
         where = " в " + weather.prepositional(place.name)
+    if advice:
+        return wear.reply(fc, when, advice, where)
     if when in ("now", "today"):
         return weather_text.today(fc, where)
     return weather_text.day(fc, {"tomorrow": 1, "after_tomorrow": 2}[when], where)
@@ -153,7 +156,7 @@ def build(p: Parsed, now: datetime, default_city: str) -> str | None:
     if i == "timer_cancel":
         return "Таймер отменён."
     if i == "weather":
-        return weather_reply(s.get("city"), s.get("when", "today"), default_city)
+        return weather_reply(s.get("city"), s.get("when", "today"), default_city, s.get("wear"))
     if i == "crypto":
         return crypto.reply(s, now.date())
     if i == "fiat":

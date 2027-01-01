@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from . import rates
+from . import rates, wear, weather
 from .numbers import ORDINAL_GEN, tokens_with_numbers
 
 
@@ -310,6 +310,11 @@ def parse(text: str, now: datetime, quotes: list = (), aside: bool = False) -> P
         # Без времени колонка его спросит, а текст уже известен
         p.slots["text"] = _reminder_text(toks)
         return p
+
+    # «Что надеть на улицу?», «Завтра нужен зонт?»
+    advice = wear.question(toks, weather.is_place)
+    if advice:
+        return Parsed("weather", {"when": _weather_when(toks), "city": advice[1], "wear": advice[0]})
 
     if _has(toks, "погод", "градус", "температур"):
         return Parsed("weather", {"when": _weather_when(toks), "city": _city(toks)})

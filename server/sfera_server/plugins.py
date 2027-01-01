@@ -10,6 +10,10 @@ SFERA_PLUGINS (server/plugins). В нём функция
 примеры вопросов: по ней нейросеть узнаёт вопрос, расслышанный с ошибками,
 исправляет его, и answer спрашивают ещё раз. Ошибка в дополнении пишется в лог, а фраза
 разбирается как обычно.
+
+Необязательная функция start(notify) вызывается один раз при запуске сервера.
+notify(text) отправляет администратору сообщение в Telegram: True — ушло, False —
+бот не настроен или нет связи. Ждать в start нельзя: долгое — в своём потоке.
 """
 
 import importlib.util
@@ -51,6 +55,15 @@ def load(folder: str) -> list[str]:
     if _loaded:
         print(f"[SFERA] дополнения: {', '.join(n for n, _ in _loaded)}", flush=True)
     return [n for n, _ in _loaded]
+
+
+def start(notify) -> None:
+    for name, m in _loaded:
+        if callable(getattr(m, "start", None)):
+            try:
+                m.start(notify)
+            except Exception as e:
+                print(f"[SFERA] дополнение «{name}», запуск: {type(e).__name__}: {e}", flush=True)
 
 
 def about() -> str:

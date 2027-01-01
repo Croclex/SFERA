@@ -67,3 +67,13 @@ def test_llm_fixes_misheard(folder, monkeypatch):
     assert (parsed.intent, parsed.slots) == ("answer", {"answer": "Кот спит."})
     query["q"] = "где собака"  # дополнение не узнало и исправленную
     assert server.understand("где код")[0].intent == "none"
+
+
+def test_start_gets_notify(folder):
+    (folder / "a.py").write_text("def answer(text, now):\n    return None\ndef start(notify):\n    raise ValueError('сломалось')\n")
+    (folder / "b.py").write_text("def answer(text, now):\n    return None\ndef start(notify):\n    notify('Кот проснулся.')\n")
+    (folder / "c.py").write_text("def answer(text, now):\n    return None\n")
+    plugins.load(str(folder))
+    sent = []
+    plugins.start(sent.append)
+    assert sent == ["Кот проснулся."]
