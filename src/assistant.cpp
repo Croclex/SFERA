@@ -50,6 +50,8 @@ bool s_wantPhrase = false;
 // Звонок остановлен wake word, но последнюю фразу не поняли: если человек
 // замолчит, звонить дальше, а не считать, что он проснулся
 bool s_ringUnsure = false;
+// С какого момента колонка непрерывно звучит; 0 — молчит
+uint32_t s_soundSince = 0;
 // Сервер задал вопрос («Когда напомнить?»): следующая фраза — ответ на него,
 // его разбирает сервер. Модель слышит в «Отмена» команду «Отмени таймер»
 bool s_answering = false;
@@ -114,7 +116,7 @@ void runCommand(const Command *cmd, const DetectionEvent &ev) {
   }
 
   Console::printf("[CMD] «%s» (%s %.2f)%s\n", cmd->phrase, cmd->label, ev.confidence, src);
-  AudioOut::playOk();
+  if (cmd->beep) AudioOut::playOk();
   const uint32_t gen0 = Backend::generation();
   const uint32_t busyMs = cmd->run();  // мигания команды начнутся после вспышки
   if (Portal::dictating()) {  // погода без Wi-Fi: вместо ответа — как его настроить
@@ -281,12 +283,13 @@ void handle(const DetectionEvent &ev, uint32_t now) {
     // Сфера сетап» модель услышала «Стоп» 1,00 в голосе самой колонки, и пароль
     // оборвался. То же с «Сервер не отвечает. Без него я могу…» («Стоп» 0,86).
     // Перебить можно словами «Привет, Сфера»
-    if (!strcmp(ev.label, "stop") && !Portal::dictating() && !Commands::sayingOffline()) {
+    const bool early = s_soundSince && now - s_soundSince < INTERRUPT_AFTER_MS;
+    if (!strcmp(ev.label, "stop") && !early && !Portal::dictating() && !Commands::sayingOffline()) {
       Console::printf("[ASR] «Стоп» %.2f поверх звука колонки → замолкаю\n", ev.confidence);
       runCommand(Commands::find(ev.label), ev);
       return;
     }
-    if (isWake) {
+    if (isWake && !(early && s_state == State::Listening && !Radio::playing())) {
       Console::printf("[ASR] wake word %.2f поверх звука колонки → обрываю ответ, слушаю команду %d с\n",
                       ev.confidence, LISTEN_WINDOW_MS / 1000);
       if (phraseActive()) Backend::cancel();
@@ -687,6 +690,9 @@ void Assistant::setCollect(bool on) {
 bool Assistant::collecting() { return s_collect; }
 
 void Assistant::update(uint32_t now) {
+  if (!AudioOut::isBusy()) s_soundSince = 0;
+  else if (!s_soundSince) s_soundSince = now ? now : 1;
+
   DetectionEvent ev;
   while (xQueueReceive(s_events, &ev, 0) == pdTRUE) {
     if (s_collect && !ev.simulated) {

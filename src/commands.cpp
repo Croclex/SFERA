@@ -97,13 +97,22 @@ static uint32_t cmdStop() {
   return 0;
 }
 
-// Два коротких тона — «сделано» (своих голосовых фрагментов для этого нет)
+// Два коротких тона — «сделано»: когда сказать словами не получилось
 static uint32_t done() {
   AudioOut::tone(0, 120);
   AudioOut::tone(1320, 90);
   AudioOut::tone(0, 60);
   AudioOut::tone(1760, 120);
   return 390;
+}
+
+// Сказать, что сделано: один тон не объясняет, отменён таймер или нет.
+// Фрагмента может не быть (прошивка обновилась по воздуху, uploadfs не делали) —
+// тогда голосом сервера, а без него — тонами
+static uint32_t doneSay(const char *id, const char *text) {
+  if (Voice::has(id)) return Voice::say(id);
+  if (Backend::say(text)) return 0;
+  return done();
 }
 
 // --- Bluetooth-колонка --------------------------------------------------------
@@ -178,21 +187,25 @@ static uint32_t cmdWeatherTomorrow() { return weather("tomorrow"); }
 
 // --- Будильники и таймер (ставятся голосом через сервер) ----------------------
 static uint32_t cmdSnooze() {
-  if (Alarms::snooze()) return done();
+  const bool timer = Alarms::ringingTimer();
+  if (Alarms::snooze()) {
+    return timer ? doneSay("snooze_timer", "Таймер ещё на пять минут.")
+                 : doneSay("snooze_alarm", "Отложила на десять минут.");
+  }
   return Voice::say("no_alarm_ringing");
 }
 
 static uint32_t cmdCancelAlarm() {
   if (Alarms::ringing()) {
     Alarms::stopRinging();
-    return done();
+    return doneSay("ring_off", "Выключила.");
   }
-  if (Alarms::removeNext(Alarms::Which::Alarm)) return done();
+  if (Alarms::removeNext(Alarms::Which::Alarm)) return doneSay("alarm_off", "Будильник отменён.");
   return Voice::say("no_alarm");
 }
 
 static uint32_t cmdCancelTimer() {
-  if (Alarms::cancelTimer()) return done();
+  if (Alarms::cancelTimer()) return doneSay("timer_off", "Таймер отменён.");
   return Voice::say("no_timer");
 }
 
@@ -220,16 +233,16 @@ static uint32_t cmdTimerLeft() {
 //   2. напишите обработчик выше и добавьте строку сюда.
 // ===========================================================================
 static const Command kCommands[] = {
-    {"migni", "Мигни светодиодом", cmdBlink},
+    {"migni", "Мигни светодиодом", cmdBlink, false, true},
     {"time", "Сколько сейчас времени", cmdTime},
     {"date", "Какое сегодня число", cmdDate},
     {"weather_now", "Какая сейчас погода", cmdWeatherNow, true},
     {"weather_tomorrow", "Какая завтра погода", cmdWeatherTomorrow, true},
     {"bt_on", "Включи блютуз", cmdBtOn},
     {"bt_off", "Выключи блютуз", cmdBtOff},
-    {"volume_up", "Громче", cmdVolumeUp},
-    {"volume_down", "Тише", cmdVolumeDown},
-    {"stop", "Стоп", cmdStop},
+    {"volume_up", "Громче", cmdVolumeUp, false, true},
+    {"volume_down", "Тише", cmdVolumeDown, false, true},
+    {"stop", "Стоп", cmdStop, false, true},
     {"snooze", "Отложи", cmdSnooze},
     {"cancel_alarm", "Отмени будильник", cmdCancelAlarm},
     {"cancel_timer", "Отмени таймер", cmdCancelTimer},

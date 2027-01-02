@@ -29,6 +29,8 @@ import array
 import datetime
 import os
 import random
+import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -176,6 +178,25 @@ def existing(out_dir: str, label: str) -> list[str]:
     return sorted(f for f in os.listdir(d) if f.startswith(label + ".") and f.endswith(".wav"))
 
 
+def logged(out_dir: str, label: str, phrase: str) -> list[str]:
+    """Клипы этой метки, записанные с этой подсказкой (по phrases.tsv)."""
+    log = os.path.join(out_dir, LIVE_LOG)
+    if not os.path.exists(log):
+        return []
+    with open(log, encoding="utf-8") as f:
+        rows = [l.rstrip("\n").split("\t") for l in f]
+    return [x[0] for x in rows if x[1:] == [label, phrase] and os.path.exists(os.path.join(out_dir, label, x[0]))]
+
+
+def signal(ok: bool) -> None:
+    """Короткий звук Mac: говорящий далеко и экрана не видит."""
+    name = "Glass" if ok else "Basso"
+    try:
+        subprocess.run(["afplay", f"/System/Library/Sounds/{name}.aiff"], check=False)
+    except OSError:
+        print("\a", end="", flush=True)  # не macOS
+
+
 def phrase_for(label: str, phrases: list[str], i: int, focus: set[str] | None = None, seed: str = "") -> str:
     """i-й клип класса. Фразы идут по кругу; у unknown — в перемешанном, но
     постоянном порядке (после перезапуска продолжается та же очередь).
@@ -206,7 +227,20 @@ def unlog(out_dir: str, name: str) -> None:
         f.writelines(lines)
 
 
-def run_live(ser: "serial.Serial", args) -> None:
+def countdown(prompt: str, seconds: int) -> str:
+    """Вместо Enter, когда говорят издалека: отсчёт, потом зелёная полоса на
+    несколько строк — её видно через комнату."""
+    print(prompt)
+    for s in range(seconds, 0, -1):
+        print(f"\r  {s}… ", end="", flush=True)
+        time.sleep(1)
+    width = shutil.get_terminal_size().columns
+    print("\r\033[42;30m" + "\n".join(["ГОВОРИТЕ ".center(width)] * 5) + "\033[0m", flush=True)
+    return ""
+
+
+def run_live(ser: "serial.Serial", args) -> bool:
+    """True — записано всё, что просили."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from sfera_cfg import load_commands
 
@@ -222,10 +256,18 @@ def run_live(ser: "serial.Serial", args) -> None:
         if len(plan) != 1:
             raise SystemExit("--say: нужна ровно одна метка в -l")
         say = [x.strip() for x in args.say.split(";") if x.strip()]
+        if args.note:
+            say = [f"{x} ({args.note})" for x in say]
         plan = [(plan[0][0], plan[0][1], args.say_count or len(say), say)]
     out = args.out
+
+    def done_clips(label: str, phrases: list[str]) -> list[str]:
+        # С --note считаются только клипы этого типа: следующий тип той же
+        # фразы пишется в ту же папку с нуля
+        return logged(out, label, phrases[0]) if args.note else existing(out, label)
+
     total = sum(n for _, _, n, _ in plan)
-    done_before = sum(min(n, len(existing(out, l))) for l, _, n, _ in plan)
+    done_before = sum(min(n, len(done_clips(l, ph))) for l, _, n, ph in plan)
     print(f"Живой набор → {out}/: {len(plan)} классов, {total} клипов"
           + (f", уже записано {done_before}" if done_before else ""))
     print("Перед каждым клипом — фраза, которую нужно сказать.\n"
@@ -235,7 +277,7 @@ def run_live(ser: "serial.Serial", args) -> None:
           "Прервать можно в любой момент — следующий запуск продолжит с того же места.\n")
 
     for label, kind, n, phrases in plan:
-        have = existing(out, label)
+        have = done_clips(label, phrases)
         if len(have) >= n:
             continue
         out_dir = os.path.join(out, label)
@@ -244,7 +286,7 @@ def run_live(ser: "serial.Serial", args) -> None:
         if kind == "noise":
             ans = input("Тишина: молчите, клипы пишутся подряд. Enter — начать, s — пропустить, q — выйти: ").strip().lower()
             if ans == "q":
-                return
+                return False
             if ans == "s":
                 continue
             for i in range(len(have), n):
@@ -263,9 +305,10 @@ def run_live(ser: "serial.Serial", args) -> None:
             phrase = phrase_for(label, phrases, i, focus if kind != "negative" else None,
                                 "" if os.path.basename(os.path.normpath(out)) == "dataset_live"
                                 else os.path.basename(os.path.normpath(out)))
-            ans = input(f"[{label} {i + 1}/{n}] скажите: «{phrase}»   Enter → ").strip().lower()
+            ask = f"[{label} {i + 1}/{n}] скажите: «{phrase}»"
+            ans = countdown(ask, args.countdown) if args.countdown else input(ask + "   Enter → ").strip().lower()
             if ans == "q":
-                return
+                return False
             if ans == "s":
                 break
             if ans == "r":
@@ -286,9 +329,10 @@ def run_live(ser: "serial.Serial", args) -> None:
             print(f"  ✓ пик {peak}{note}" + ("  (r — переписать)" if note else ""))
             i += 1
 
-    done = sum(min(n, len(existing(out, l))) for l, _, n, _ in plan)
+    done = sum(min(n, len(done_clips(l, ph))) for l, _, n, ph in plan)
     print(f"\nГотово: {done} из {total} клипов в {out}/"
           + ("" if done >= total else ". Запустите снова, чтобы дописать остальное."))
+    return done >= total
 
 
 def main() -> None:
@@ -307,7 +351,14 @@ def main() -> None:
     ap.add_argument("--say", help="с --live и одной меткой -l: говорить эти фразы вместо фраз из commands.yaml, "
                     "через «;» (например, контрольные вопросы, которых нет в обучении); с -n — по кругу, всего n клипов")
     ap.add_argument("--phrases", help="с --live: только эти фразы, через «;» («Отбой;Привет, Сфера»)")
+    ap.add_argument("--note", help="с --say и одной фразой: тип записи («тихо», «издалека») — пометка к фразе; "
+                    "-n клипов считается отдельно для каждого типа")
+    ap.add_argument("--signal", action="store_true", help="с --live: звук, когда всё записано (другой — если запись сорвалась)")
+    ap.add_argument("--countdown", type=int, default=0, metavar="С",
+                    help="с --live: не ждать Enter, а начинать запись после отсчёта в столько секунд (говорить издалека)")
     args = ap.parse_args()
+    if args.note and (not args.say or ";" in args.say):
+        ap.error("--note: нужна ровно одна фраза в --say")
     # Имя без пути (dataset_voice4) — папка внутри ml/datasets
     if args.out and os.sep not in args.out:
         args.out = data(args.out)
@@ -324,14 +375,20 @@ def main() -> None:
 
     ser = open_port(args.port, args.baud)
     set_kws(ser, False)
+    result = None  # None — прервано человеком, сигнал не нужен
     try:
         if args.live:
-            run_live(ser, args)
+            result = run_live(ser, args) or None
         else:
             run_single(ser, args)
     except (KeyboardInterrupt, EOFError):
         print()
+    except Exception:
+        result = False
+        raise
     finally:
+        if args.signal and result is not None:
+            signal(result)
         set_kws(ser, True)
         ser.close()
 
